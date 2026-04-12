@@ -7,8 +7,7 @@ import torch
 import torch.nn as nn
 import numpy as np
 from typing import Tuple, Optional
-from sklearn.preprocessing import StandardScaler
-import pickle
+from sklearn.preprocessing import RobustScaler
 
 
 class PriceLSTM(nn.Module):
@@ -118,7 +117,7 @@ class PriceLSTM(nn.Module):
         y_train, y_val = y[:split_idx], y[split_idx:]
         
         # Normalize features
-        scaler = StandardScaler()
+        scaler = RobustScaler()
         X_train_flat = X_train.reshape(-1, X_train.shape[-1])
         X_val_flat = X_val.reshape(-1, X_val.shape[-1])
         scaler.fit(X_train_flat)
@@ -134,8 +133,11 @@ class PriceLSTM(nn.Module):
         
         # Setup training
         criterion = nn.BCELoss()
-        optimizer = torch.optim.Adam(self.parameters(), lr=learning_rate)
-        
+        optimizer = torch.optim.AdamW(self.parameters(), lr=learning_rate, weight_decay=0.01)
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode='min', patience=5, factor=0.5
+        )
+
         history = {'train_loss': [], 'val_loss': [], 'val_accuracy': []}
         best_val_loss = float('inf')
         patience_counter = 0
@@ -148,19 +150,22 @@ class PriceLSTM(nn.Module):
             total_loss = 0
             
             indices = torch.randperm(len(X_train_t))
+            num_batches = 0
             for i in range(0, len(X_train_t), batch_size):
                 batch_idx = indices[i:i + batch_size]
                 X_batch = X_train_t[batch_idx]
                 y_batch = y_train_t[batch_idx]
-                
+
                 optimizer.zero_grad()
                 outputs = self(X_batch)
                 loss = criterion(outputs, y_batch)
                 loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=1.0)
                 optimizer.step()
                 total_loss += loss.item()
-            
-            train_loss = total_loss / (len(X_train_t) // batch_size)
+                num_batches += 1
+
+            train_loss = total_loss / num_batches
             
             # Validation
             self.eval()
@@ -173,10 +178,12 @@ class PriceLSTM(nn.Module):
             history['train_loss'].append(train_loss)
             history['val_loss'].append(val_loss)
             history['val_accuracy'].append(val_accuracy)
-            
+
+            scheduler.step(val_loss)
+
             if (epoch + 1) % 5 == 0:
                 print(f"Epoch {epoch+1}/{epochs} - Loss: {train_loss:.4f}, Val Loss: {val_loss:.4f}, Val Acc: {val_accuracy:.4f}")
-            
+
             # Early stopping
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
@@ -200,14 +207,15 @@ class PriceLSTM(nn.Module):
         Returns:
             Predictions as numpy array
         """
+        if not hasattr(self, '_scaler'):
+            raise RuntimeError(
+                "Model has not been trained yet. Call train_model() before predict()."
+            )
+
         device = next(self.parameters()).device
-        
-        # Scale if scaler exists
-        if hasattr(self, '_scaler'):
-            X_flat = X.reshape(-1, X.shape[-1])
-            X_scaled = self._scaler.transform(X_flat).reshape(X.shape)
-        else:
-            X_scaled = X
+
+        X_flat = X.reshape(-1, X.shape[-1])
+        X_scaled = self._scaler.transform(X_flat).reshape(X.shape)
         
         X_t = torch.FloatTensor(X_scaled).to(device)
         
@@ -267,7 +275,7 @@ class ModelTrainer:
         )
         
         # Scaler for input normalization
-        self.scaler = StandardScaler()
+        self.scaler = RobustScaler()
         
         # Training history
         self.train_losses = []
@@ -512,7 +520,7 @@ class ModelTrainer:
     
     def load_model(self, filepath: str):
         """Load model and scaler."""
-        checkpoint = torch.load(filepath, map_location=self.device)
+        checkpoint = torch.load(filepath, map_location=self.device, weights_only=True)
         self.model.load_state_dict(checkpoint['model_state'])
         self.scaler = checkpoint['scaler']
         if 'train_history' in checkpoint:

@@ -8,7 +8,7 @@ import torch.nn as nn
 import numpy as np
 import math
 from typing import Tuple, Optional, Dict
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import RobustScaler
 
 
 class PositionalEncoding(nn.Module):
@@ -87,7 +87,7 @@ class PriceTransformer(nn.Module):
         self.sigmoid = nn.Sigmoid()
         
         # For training
-        self.scaler = StandardScaler()
+        self.scaler = RobustScaler()
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -255,21 +255,25 @@ class EnsembleModel:
         self,
         input_size: int,
         lstm_weight: float = 0.5,
-        transformer_weight: float = 0.5
+        transformer_weight: float = 0.5,
+        hidden_size: int = 128,
+        d_model: int = 128,
+        num_layers: int = 2,
+        nhead: int = 8,
     ):
         from .models import PriceLSTM
-        
+
         self.lstm = PriceLSTM(
             input_size=input_size,
-            hidden_size=64,
-            num_layers=2
+            hidden_size=hidden_size,
+            num_layers=num_layers
         )
-        
+
         self.transformer = PriceTransformer(
             input_size=input_size,
-            d_model=64,
-            nhead=4,
-            num_layers=2
+            d_model=d_model,
+            nhead=nhead,
+            num_layers=num_layers
         )
         
         # Normalize weights
@@ -298,8 +302,17 @@ class EnsembleModel:
         print("=" * 50)
         transformer_history = self.transformer.train_model(X, y, epochs=epochs, **kwargs)
         
+        # Set ensemble weights proportional to validation accuracy
+        lstm_val_acc = lstm_history['val_accuracy'][-1] if lstm_history['val_accuracy'] else 0.5
+        trans_val_acc = transformer_history['val_accuracy'][-1] if transformer_history['val_accuracy'] else 0.5
+        total_acc = lstm_val_acc + trans_val_acc
+        if total_acc > 0:
+            self.lstm_weight = lstm_val_acc / total_acc
+            self.transformer_weight = trans_val_acc / total_acc
+        print(f"Ensemble weights: LSTM={self.lstm_weight:.2f}, Transformer={self.transformer_weight:.2f}")
+
         self.is_trained = True
-        
+
         return {
             'lstm': lstm_history,
             'transformer': transformer_history

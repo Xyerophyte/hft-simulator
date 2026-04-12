@@ -23,7 +23,8 @@ sys.path.insert(0, str(Path(__file__).parent / 'src'))
 import numpy as np
 import pandas as pd
 import warnings
-warnings.filterwarnings('ignore')
+# Only suppress third-party deprecation noise; keep RuntimeWarning and UserWarning visible.
+warnings.filterwarnings('ignore', category=DeprecationWarning, module=r'(torch|sklearn|pandas|numpy)')
 
 
 def setup_directories():
@@ -45,15 +46,15 @@ def fetch_data(config):
     fetcher = BinanceDataFetcher(symbol=config.data.symbol)
     cache = DataCache(cache_dir=config.data.cache_dir)
     
-    # Calculate limit based on days
-    limit = config.data.history_days * 24 * 60  # 1-minute bars
-    limit = min(limit, 10000)  # API limit
-    
     print(f"Fetching {config.data.symbol} data ({config.data.history_days} days)...")
-    df = fetcher.fetch_klines(interval=config.data.interval, limit=limit)
-    
+    df = fetcher.fetch_historical_data(
+        interval=config.data.interval,
+        days=config.data.history_days
+    )
+
     if df.empty:
         print("WARNING: API fetch failed. Generating synthetic data...")
+        limit = config.data.history_days * 24 * 60
         df = generate_synthetic_data(limit)
     
     print(f"✓ Loaded {len(df)} candles")
@@ -113,32 +114,45 @@ def engineer_features(df):
     engineer = FeatureEngineer()
     df_features = engineer.create_all_features(df)
     
-    # Add rolling high/low for breakout strategy
-    df_features['rolling_high_20'] = df_features['high'].rolling(20).max()
-    df_features['rolling_low_20'] = df_features['low'].rolling(20).min()
-    df_features = df_features.dropna()
-    
     print(f"✓ Created {len(df_features.columns)} features")
     
     return df_features, engineer
 
 
 def train_model(df_features, engineer, config):
-    """Train ML model."""
+    """Train ML model on the first 70% of data; return model + held-out test slice."""
     print(f"\n{'='*60}")
     print("TRAINING ML MODEL")
     print(f"{'='*60}")
-    
-    # Prepare data
+
+    # Chronological 70/30 split — train on past, backtest on future
+    split_idx = int(len(df_features) * 0.7)
+    df_train = df_features.iloc[:split_idx]
+    df_test = df_features.iloc[split_idx:]
+    print(f"Train bars: {len(df_train)}  |  Test (backtest) bars: {len(df_test)}")
+
+    # fee_threshold: for 1-minute BTC bars, even a one-way fee (0.06%) would label
+    # only ~20% of bars as positive, creating severe class imbalance that causes the
+    # model to predict 0 for everything.  Keep threshold at 0 (any positive move)
+    # and rely on the stop-loss / signal confidence filters to control trade quality.
+    fee_threshold = 0.0001
+
+    # Select top features from training data only (prevents look-ahead bias in selection)
+    top_feats = engineer.select_top_features(df_train, target_col='close', n_features=25)
+    print(f"Selected {len(top_feats)} top features")
+
+    # Prepare data from train slice only
     X, y, _ = engineer.prepare_training_data(
-        df_features,
+        df_train,
         lookback=config.ml.lookback,
-        prediction_horizon=config.ml.prediction_horizon
+        prediction_horizon=config.ml.prediction_horizon,
+        fee_threshold=fee_threshold,
+        feature_subset=top_feats,
     )
-    
+
     if len(X) < 200:
         print("WARNING: Not enough data for training")
-        return None
+        return None, df_test
     
     print(f"Training data: {X.shape}")
     
@@ -152,10 +166,16 @@ def train_model(df_features, engineer, config):
         )
     elif config.ml.model_type == 'ensemble':
         from ml.transformer_model import EnsembleModel
-        model = EnsembleModel(input_size=X.shape[2])
+        model = EnsembleModel(
+            input_size=X.shape[2],
+            hidden_size=config.ml.hidden_size,
+            d_model=config.ml.d_model,
+            num_layers=config.ml.num_layers,
+            nhead=config.ml.nhead,
+        )
         history = model.train(X, y, epochs=config.ml.epochs)
         print(f"✓ Ensemble training complete")
-        return model
+        return model, df_test
     else:  # lstm
         from ml.models import PriceLSTM
         model = PriceLSTM(
@@ -171,11 +191,11 @@ def train_model(df_features, engineer, config):
         validation_split=config.ml.validation_split,
         early_stopping_patience=config.ml.early_stopping_patience
     )
-    
+
     print(f"✓ Training complete")
     print(f"  Final val accuracy: {history['val_accuracy'][-1]:.2%}")
-    
-    return model
+
+    return model, df_test
 
 
 def create_strategy(config):
@@ -237,49 +257,76 @@ def create_strategy(config):
         )
 
 
-def run_backtest(df_features, strategy, config):
+def run_backtest(df_features, strategy, config, model=None, engineer=None):
     """Run backtest."""
     from backtest.backtester import Backtester, BacktestConfig as BTConfig
-    
+
     print(f"\n{'='*60}")
     print("RUNNING BACKTEST")
     print(f"{'='*60}")
-    
+
     bt_config = BTConfig(
         initial_capital=config.backtest.initial_capital,
         fee_rate=config.backtest.fee_rate,
+        slippage_pct=config.backtest.slippage_pct,
         position_size_pct=config.risk.max_position_pct,
-        use_risk_manager=config.backtest.use_risk_manager
+        use_risk_manager=config.backtest.use_risk_manager,
+        stop_loss_pct=config.risk.stop_loss_pct,
+        max_drawdown_pct=config.risk.max_drawdown_pct,
     )
-    
+
     backtester = Backtester(strategy, bt_config)
-    
+
+    # Wire up the trained ML model so predictions actually influence signals
+    if model is not None and engineer is not None and hasattr(model, 'predict'):
+        feature_names = engineer.feature_names if engineer.feature_names else []
+        backtester.set_ml_model(model, feature_names, lookback=config.ml.lookback)
+        print(f"ML model attached ({type(model).__name__}, {len(feature_names)} features)")
+
     print(f"Strategy: {strategy.get_name() if hasattr(strategy, 'get_name') else type(strategy).__name__}")
     print(f"Initial capital: ${bt_config.initial_capital:,.0f}")
     print(f"Fee rate: {bt_config.fee_rate:.4%}")
-    
+
     results = backtester.run(df_features, symbol=config.data.symbol.replace('USDT', ''))
-    
+
     return results
 
 
 def analyze_results(results, config):
     """Analyze and display results."""
     from analytics.metrics import PerformanceMetrics
-    
+
     print(f"\n{'='*60}")
     print("PERFORMANCE RESULTS")
     print(f"{'='*60}")
+
+    # Compute full metrics once and store on results for save_results to reuse
+    if not results['equity_curve'].empty:
+        results['_metrics'] = PerformanceMetrics.calculate_all_metrics(
+            results['equity_curve'],
+            results['trades'],
+            initial_capital=config.backtest.initial_capital
+        )
+    else:
+        results['_metrics'] = {}
     
     summary = results['summary']
     signals = results['signal_stats']
     
+    m = results.get('_metrics', {})
+    net_pnl = summary['total_pnl'] - summary['total_fees']
     print(f"\n📊 Portfolio:")
     print(f"  Initial:     ${summary['initial_capital']:>12,.2f}")
     print(f"  Final:       ${summary['current_value']:>12,.2f}")
     print(f"  Return:      {summary['total_return_pct']:>12.2f}%")
-    print(f"  PnL:         ${summary['total_pnl']:>12,.2f}")
+    print(f"  Gross PnL:   ${summary['total_pnl']:>12,.2f}  (trading gains, before fees)")
     print(f"  Fees:        ${summary['total_fees']:>12,.2f}")
+    print(f"  Net PnL:     ${net_pnl:>12,.2f}")
+    print(f"\n📉 Risk Metrics:")
+    print(f"  Sharpe:      {m.get('sharpe_ratio', 0.0):>12.2f}")
+    print(f"  Max Drawdown:{m.get('max_drawdown_pct', 0.0):>11.2f}%")
+    print(f"  Sortino:     {m.get('sortino_ratio', 0.0):>12.2f}")
+    print(f"  Calmar:      {m.get('calmar_ratio', 0.0):>12.2f}")
     
     print(f"\n📈 Trading:")
     print(f"  Total Signals: {results['num_signals']}")
@@ -290,11 +337,15 @@ def analyze_results(results, config):
     
     if not results['trades'].empty:
         trades = results['trades']
-        wins = trades[trades['pnl'] > 0]
-        losses = trades[trades['pnl'] < 0]
-        
+        # Only count closing trades (opens have pnl=0 and don't count as wins/losses)
+        closing_trades = trades[trades['pnl'] != 0.0]
+        wins = closing_trades[closing_trades['pnl'] > 0]
+        losses = closing_trades[closing_trades['pnl'] < 0]
+        n_closing = len(closing_trades)
+
         print(f"\n📊 Trade Stats:")
-        print(f"  Win Rate:    {len(wins)/len(trades)*100 if len(trades) > 0 else 0:>10.1f}%")
+        print(f"  Round trips: {n_closing}")
+        print(f"  Win Rate:    {len(wins)/n_closing*100 if n_closing > 0 else 0:>10.1f}%")
         print(f"  Avg Win:     ${wins['pnl'].mean() if len(wins) > 0 else 0:>10,.2f}")
         print(f"  Avg Loss:    ${losses['pnl'].mean() if len(losses) > 0 else 0:>10,.2f}")
     
@@ -343,13 +394,15 @@ def save_results(results, config):
             save_path=str(results_dir / 'pnl_dist.png')
         )
     
+    all_metrics = results.get('_metrics', {})
+
     metrics = {
         'total_return_pct': results['summary']['total_return_pct'],
-        'sharpe_ratio': 0.0,
-        'max_drawdown_pct': 0.0,
+        'sharpe_ratio': all_metrics.get('sharpe_ratio', 0.0),
+        'max_drawdown_pct': all_metrics.get('max_drawdown_pct', 0.0),
         'total_trades': results['trades_executed'],
-        'win_rate': results['signal_stats']['buy_pct'],
-        'profit_factor': 0.0
+        'win_rate': all_metrics.get('win_rate', 0.0),
+        'profit_factor': all_metrics.get('profit_factor', 0.0),
     }
     
     viz.plot_summary_dashboard(
@@ -394,14 +447,14 @@ def main():
         # Features
         df_features, engineer = engineer_features(df_processed)
         
-        # Train model
-        model = train_model(df_features, engineer, config)
-        
+        # Train model (returns model + held-out test slice)
+        model, df_test = train_model(df_features, engineer, config)
+
         # Create strategy
         strategy = create_strategy(config)
-        
-        # Run backtest
-        results = run_backtest(df_features, strategy, config)
+
+        # Run backtest on out-of-sample test slice only
+        results = run_backtest(df_test, strategy, config, model=model, engineer=engineer)
         
         # Analyze
         analyze_results(results, config)

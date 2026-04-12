@@ -14,35 +14,35 @@ data:
 # ML Model Settings
 ml:
   model_type: "ensemble"  # lstm, transformer, ensemble
-  lookback: 30
+  lookback: 60
   prediction_horizon: 1
   
   lstm:
     hidden_size: 64
     num_layers: 2
-    dropout: 0.2
-  
+    dropout: 0.15
+
   transformer:
     d_model: 64
     nhead: 4
     num_layers: 2
     dropout: 0.1
-  
+
   training:
     epochs: 30
     batch_size: 32
     learning_rate: 0.001
     validation_split: 0.2
-    early_stopping_patience: 10
+    early_stopping_patience: 15
 
 # Strategy Settings
 strategy:
   type: "momentum"  # momentum, mean_reversion, breakout, ensemble
   
   momentum:
-    ml_threshold: 0.50
-    momentum_threshold: 0.0002
-    volume_threshold: 1.05
+    ml_threshold: 0.52
+    momentum_threshold: 0.0003
+    volume_threshold: 1.0
   
   mean_reversion:
     rsi_oversold: 35
@@ -53,11 +53,11 @@ strategy:
   breakout:
     lookback: 20
     breakout_threshold: 0.0005
-    volume_threshold: 1.1
+    volume_threshold: 1.5
   
   ensemble:
-    method: "majority"  # majority, unanimous, weighted
-    min_confidence: 0.30
+    method: "weighted"  # majority, unanimous, weighted
+    min_confidence: 0.50
     weights:
       momentum: 0.45
       mean_reversion: 0.35
@@ -67,7 +67,7 @@ strategy:
 risk:
   max_position_pct: 0.25
   max_drawdown_pct: 0.12
-  stop_loss_pct: 0.015
+  stop_loss_pct: 0.025
   take_profit_pct: 0.03
   max_daily_loss_pct: 0.04
   position_sizing: "kelly"  # fixed, volatility, kelly
@@ -75,8 +75,8 @@ risk:
 # Backtest Settings
 backtest:
   initial_capital: 100000
-  fee_rate: 0.0008
-  slippage_pct: 0.0002
+  fee_rate: 0.0004   # 0.04% per leg — realistic Binance taker fee (maker is 0.02%)
+  slippage_pct: 0.0002  # 0.02% one-way market impact
   use_risk_manager: true
 
 # Output Settings

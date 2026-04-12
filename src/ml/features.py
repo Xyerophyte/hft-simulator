@@ -246,7 +246,7 @@ class FeatureEngineer:
     def create_all_features(
         self,
         df: pd.DataFrame,
-        windows: List[int] = [5, 10, 20]
+        windows: List[int] = [5, 10, 20, 50]
     ) -> pd.DataFrame:
         """
         Create all features at once.
@@ -267,7 +267,15 @@ class FeatureEngineer:
         df = self.create_candle_features(df)
         df = self.create_orderflow_features(df, windows)
         df = self.create_time_features(df)
-        
+
+        # Rolling high/low needed by BreakoutStrategy — computed here to avoid
+        # a second fragmentation + dropna pass in the caller.
+        rolling_cols = pd.DataFrame({
+            'rolling_high_20': df['high'].rolling(20).max(),
+            'rolling_low_20': df['low'].rolling(20).min(),
+        }, index=df.index)
+        df = pd.concat([df, rolling_cols], axis=1)
+
         # Remove rows with NaN
         initial_rows = len(df)
         df = df.dropna()
@@ -353,17 +361,27 @@ class FeatureEngineer:
         df: pd.DataFrame,
         target_col: str = 'close',
         lookback: int = 60,
-        prediction_horizon: int = 1
+        prediction_horizon: int = 1,
+        fee_threshold: float = 0.0,
+        feature_subset: list = None,
     ) -> tuple:
         """
         Prepare data for ML training with sequences and labels.
-        
+
         Args:
             df: DataFrame with features (output from create_features)
             target_col: Column to use for target calculation
             lookback: Number of timesteps to use as input sequence
             prediction_horizon: How many steps ahead to predict
-            
+            fee_threshold: Minimum future return for a positive label.
+                           Set to ``2*fee_rate + 2*slippage`` so the model
+                           learns to predict only moves that are profitable
+                           after transaction costs (default 0 = any positive
+                           move is labelled 1, original behaviour).
+            feature_subset: Optional list of column names to restrict features
+                            to.  Derive from training data only via
+                            ``select_top_features()`` to avoid look-ahead bias.
+
         Returns:
             Tuple of (X, y, feature_names):
             - X: numpy array of shape (n_samples, lookback, n_features)
@@ -371,14 +389,20 @@ class FeatureEngineer:
             - feature_names: list of feature column names
         """
         # Get feature columns (exclude OHLCV)
-        feature_cols = [col for col in df.columns 
-                       if col not in ['open', 'high', 'low', 'close', 'volume', 'trades']]
+        all_feature_cols = [col for col in df.columns
+                            if col not in ['open', 'high', 'low', 'close', 'volume', 'trades']]
+
+        if feature_subset is not None:
+            feature_cols = [c for c in feature_subset if c in all_feature_cols]
+        else:
+            feature_cols = all_feature_cols
+
         self.feature_names = feature_cols
-        
-        # Create target (future price direction)
+
+        # Create target: label 1 only when future return exceeds fee_threshold
         df = df.copy()
         df['future_return'] = df[target_col].pct_change(prediction_horizon).shift(-prediction_horizon)
-        df['target'] = (df['future_return'] > 0).astype(int)
+        df['target'] = (df['future_return'] > fee_threshold).astype(int)
         
         # Drop NaN rows
         df = df.dropna()
@@ -393,7 +417,7 @@ class FeatureEngineer:
         
         for i in range(len(features) - lookback):
             X_sequences.append(features[i:i + lookback])
-            y_sequences.append(targets[i + lookback])
+            y_sequences.append(targets[i + lookback - 1])
         
         X = np.array(X_sequences)
         y = np.array(y_sequences)

@@ -16,16 +16,20 @@ from strategies.portfolio import Portfolio
 from strategies.risk_manager import RiskManager, RiskLimits
 from ml.models import PriceLSTM
 import torch
+from typing import Tuple
 
 
 @dataclass
 class BacktestConfig:
     """Backtesting configuration."""
     initial_capital: float = 100000.0
-    fee_rate: float = 0.001
+    fee_rate: float = 0.0004      # 0.04% taker fee (Binance default)
+    slippage_pct: float = 0.0002  # One-way slippage per trade as fraction of price
     position_size_pct: float = 0.3
     use_risk_manager: bool = True
     use_ml_model: bool = False
+    stop_loss_pct: float = 0.025
+    max_drawdown_pct: float = 0.12
 
 
 class Backtester:
@@ -56,18 +60,39 @@ class Backtester:
         
         if self.config.use_risk_manager:
             self.risk_manager = RiskManager(
-                RiskLimits(max_position_pct=self.config.position_size_pct)
+                RiskLimits(
+                    max_position_pct=self.config.position_size_pct,
+                    stop_loss_pct=self.config.stop_loss_pct,
+                    max_drawdown_pct=self.config.max_drawdown_pct,
+                )
             )
         else:
             self.risk_manager = None
         
         self.ml_model = None
+        self.ml_feature_names: List[str] = []
+        self.ml_lookback: int = 30
         self.trades_executed = 0
-        
+        # Maps symbol -> (stop_price, target_price) for open positions
+        self._open_targets: Dict[str, Tuple[float, float]] = {}
+
+    def set_ml_model(self, model, feature_names: List[str], lookback: int = 30):
+        """
+        Attach a trained ML model for use during backtest.
+
+        Args:
+            model: Trained model with a ``predict(X)`` method (EnsembleModel, PriceLSTM, …)
+            feature_names: Feature columns to feed to the model (same order as training)
+            lookback: Sequence length the model was trained with
+        """
+        self.ml_model = model
+        self.ml_feature_names = feature_names
+        self.ml_lookback = lookback
+
     def load_ml_model(self, model_path: str, input_size: int, device: str = 'cpu'):
         """Load trained ML model for predictions."""
         self.ml_model = PriceLSTM(input_size=input_size)
-        self.ml_model.load_state_dict(torch.load(model_path, map_location=device))
+        self.ml_model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))
         self.ml_model.eval()
         self.ml_model.to(device)
     
@@ -90,9 +115,9 @@ class Backtester:
         print(f"Initial capital: ${self.config.initial_capital:,.2f}")
         print()
         
-        # Generate ML predictions if model available
+        # Generate ML predictions if a model has been attached
         ml_predictions = None
-        if self.config.use_ml_model and self.ml_model is not None:
+        if self.ml_model is not None:
             print("Generating ML predictions...")
             ml_predictions = self._generate_ml_predictions(df)
         
@@ -100,37 +125,44 @@ class Backtester:
         print("Generating trading signals...")
         signals = self.strategy.generate_signals_batch(df, ml_predictions)
         
+        # Record the initial portfolio state before any trades
+        self.portfolio.update_prices({}, df.index[0])
+
         # Execute trades
         print("Executing trades...")
         for i, (idx, row) in enumerate(df.iterrows()):
             signal = signals[i]
             current_price = row['close']
-            
-            # Update portfolio prices
-            if symbol in self.portfolio.positions:
-                self.portfolio.update_prices({symbol: current_price}, idx)
-            
+
+            # Check stop-loss / take-profit before processing any new signal
+            self._check_exit_conditions(symbol, current_price, idx)
+
             # Check risk limits if using risk manager
             if self.risk_manager:
                 current_equity = self.portfolio.cash + sum(
                     pos.market_value for pos in self.portfolio.positions.values()
                 )
-                
-                # Check drawdown
+
+                # Check drawdown — returns False if limit exceeded
                 if not self.risk_manager.check_drawdown(
                     current_equity, self.config.initial_capital
                 ):
                     print(f"  Drawdown limit exceeded at {idx}")
+                    self.portfolio.update_prices({symbol: current_price}, idx)
                     continue
-                
+
                 # Check daily loss
                 if not self.risk_manager.check_daily_loss(current_equity):
                     print(f"  Daily loss limit exceeded at {idx}")
+                    self.portfolio.update_prices({symbol: current_price}, idx)
                     continue
-            
+
             # Execute signal
             if signal.signal != Signal.HOLD:
                 self._execute_signal(signal, symbol, current_price, idx)
+
+            # Always record equity state at end of each bar (after any trades)
+            self.portfolio.update_prices({symbol: current_price}, idx)
         
         # Final update
         final_price = df.iloc[-1]['close']
@@ -140,6 +172,43 @@ class Backtester:
         results = self._generate_results(df)
         return results
     
+    def _check_exit_conditions(
+        self,
+        symbol: str,
+        current_price: float,
+        timestamp: pd.Timestamp
+    ):
+        """
+        Check stop-loss and take-profit levels for open positions and close
+        them if triggered.  Called at the top of every bar before new signal
+        processing so losers are cut and winners are locked before the next
+        signal is evaluated.
+        """
+        pos = self.portfolio.get_position(symbol)
+        if pos is None or pos.is_flat():
+            return
+
+        closed = False
+
+        # ---- Stop-loss check (uses RiskManager configured stop_loss_pct) ----
+        if self.risk_manager and self.risk_manager.check_stop_loss(
+            pos.entry_price, current_price, is_long=pos.is_long()
+        ):
+            fill_price = current_price * (1 - self.config.slippage_pct)
+            self.portfolio.execute_trade(symbol, -pos.quantity, fill_price, timestamp)
+            self.trades_executed += 1
+            self._open_targets.pop(symbol, None)
+            closed = True
+
+        # ---- Take-profit check (uses target_price stored at entry) ----
+        if not closed and symbol in self._open_targets:
+            _, target_price = self._open_targets[symbol]
+            if target_price is not None and pos.is_long() and current_price >= target_price:
+                fill_price = current_price * (1 - self.config.slippage_pct)
+                self.portfolio.execute_trade(symbol, -pos.quantity, fill_price, timestamp)
+                self.trades_executed += 1
+                self._open_targets.pop(symbol, None)
+
     def _execute_signal(
         self,
         signal,
@@ -147,47 +216,78 @@ class Backtester:
         price: float,
         timestamp: pd.Timestamp
     ):
-        """Execute a trading signal."""
+        """Execute a trading signal with slippage applied to fill price."""
         current_equity = self.portfolio.cash + sum(
             pos.market_value for pos in self.portfolio.positions.values()
         )
-        
+
         current_pos = self.portfolio.get_position(symbol)
         current_pos_value = current_pos.market_value if current_pos else 0.0
-        
-        # Calculate position size
+
         if signal.signal == Signal.BUY:
-            # Calculate target position size
-            target_value = current_equity * self.config.position_size_pct * signal.confidence
-            
-            # Apply risk manager if enabled
+            # Slippage: buyer pays slightly more than mid
+            fill_price = price * (1 + self.config.slippage_pct)
+
+            target_value = current_equity * self.config.position_size_pct
+
             if self.risk_manager:
-                target_qty = target_value / price
+                target_qty = target_value / fill_price
                 target_qty = self.risk_manager.calculate_position_size(
-                    target_qty, current_equity, price
+                    target_qty, current_equity, fill_price
                 )
-                target_value = target_qty * price
-            
-            # Only buy if we don't already have a position or want to add
+                target_value = target_qty * fill_price
+
             if current_pos_value < target_value:
-                quantity = (target_value - current_pos_value) / price
-                
-                # Check if we have enough cash
-                cost = quantity * price * (1 + self.config.fee_rate)
+                quantity = (target_value - current_pos_value) / fill_price
+
+                # Check if we have enough cash (fee applied on fill price)
+                cost = quantity * fill_price * (1 + self.config.fee_rate)
                 if cost <= self.portfolio.cash:
-                    self.portfolio.execute_trade(symbol, quantity, price, timestamp)
+                    self.portfolio.execute_trade(symbol, quantity, fill_price, timestamp)
                     self.trades_executed += 1
-        
+                    # Store stop/target for this position so _check_exit_conditions can use them
+                    if signal.stop_loss is not None or signal.target_price is not None:
+                        self._open_targets[symbol] = (signal.stop_loss, signal.target_price)
+
         elif signal.signal == Signal.SELL:
-            # Close position if we have one
+            # Slippage: seller receives slightly less than mid
+            fill_price = price * (1 - self.config.slippage_pct)
+
             if current_pos and current_pos.quantity > 0:
-                self.portfolio.execute_trade(symbol, -current_pos.quantity, price, timestamp)
+                self.portfolio.execute_trade(symbol, -current_pos.quantity, fill_price, timestamp)
                 self.trades_executed += 1
+                self._open_targets.pop(symbol, None)
     
     def _generate_ml_predictions(self, df: pd.DataFrame) -> np.ndarray:
-        """Generate ML predictions for the dataset."""
-        # Placeholder - would need actual feature preparation
-        return np.random.uniform(0.4, 0.6, len(df))
+        """
+        Run inference through the attached ML model for every bar in df.
+
+        Returns an array of shape (len(df),) with up-probability [0, 1].
+        The first ``lookback`` bars are filled with 0.5 (neutral) because
+        there is insufficient history to build a sequence.
+        """
+        feature_cols = [c for c in self.ml_feature_names if c in df.columns]
+        if not feature_cols:
+            # Fall back to neutral if feature names don't match
+            return np.full(len(df), 0.5)
+
+        features = df[feature_cols].values  # (T, F)
+        n = len(features)
+        lb = self.ml_lookback
+
+        if n <= lb:
+            return np.full(n, 0.5)
+
+        # Build sequences for every bar starting from index lb
+        sequences = np.stack([features[i - lb:i] for i in range(lb, n)])  # (n-lb, lb, F)
+
+        raw_preds = self.ml_model.predict(sequences)  # (n-lb,) or (n-lb, 1)
+        raw_preds = raw_preds.reshape(-1)
+
+        # Pad first `lb` bars with neutral probability
+        predictions = np.full(n, 0.5)
+        predictions[lb:] = raw_preds
+        return predictions
     
     def _generate_results(self, df: pd.DataFrame) -> Dict:
         """Generate backtest results."""

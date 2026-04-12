@@ -194,46 +194,54 @@ class DataPreprocessor:
         self,
         df: pd.DataFrame,
         columns: Optional[list] = None,
-        method: str = "minmax"
+        method: str = "minmax",
+        fit_on: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """
         Normalize specified columns.
-        
+
         Args:
-            df: DataFrame to normalize
+            df: DataFrame to normalize (transform is applied here)
             columns: List of columns to normalize (None = all numeric)
             method: Normalization method ('minmax' or 'zscore')
-            
+            fit_on: Optional DataFrame slice used to compute scaler parameters
+                    (e.g. training data only).  When provided, min/max or
+                    mean/std are derived exclusively from this slice, preventing
+                    look-ahead bias.  The same parameters are then applied to
+                    the full ``df``.  When None, parameters are fitted on ``df``
+                    itself (original behaviour — only safe for training data).
+
         Returns:
-            DataFrame with normalized columns
+            DataFrame with normalized columns added (suffixed ``_norm``)
         """
         if columns is None:
             # Get all numeric columns except OHLCV
             columns = df.select_dtypes(include=[np.number]).columns
             columns = [c for c in columns if c not in ['open', 'high', 'low', 'close', 'volume']]
-        
+
+        # The source used to fit the scaler (train slice or full df)
+        source = fit_on if fit_on is not None else df
+
         for col in columns:
             if col not in df.columns:
                 continue
-                
+
             if method == "minmax":
-                # Min-Max normalization to [0, 1]
-                min_val = df[col].min()
-                max_val = df[col].max()
-                
+                min_val = source[col].min() if col in source.columns else df[col].min()
+                max_val = source[col].max() if col in source.columns else df[col].max()
+
                 if max_val - min_val > 0:
                     df[f'{col}_norm'] = (df[col] - min_val) / (max_val - min_val)
                     self.scaler_params[col] = {'min': min_val, 'max': max_val}
-                    
+
             elif method == "zscore":
-                # Z-score normalization
-                mean_val = df[col].mean()
-                std_val = df[col].std()
-                
+                mean_val = source[col].mean() if col in source.columns else df[col].mean()
+                std_val = source[col].std() if col in source.columns else df[col].std()
+
                 if std_val > 0:
                     df[f'{col}_norm'] = (df[col] - mean_val) / std_val
                     self.scaler_params[col] = {'mean': mean_val, 'std': std_val}
-        
+
         return df
     
     def prepare_for_ml(
@@ -287,6 +295,38 @@ class DataPreprocessor:
             sequences.append(data[i:i + sequence_length])
         return np.array(sequences)
     
+    def add_rsi(self, df: pd.DataFrame, period: int = 14) -> pd.DataFrame:
+        """Add Relative Strength Index."""
+        delta = df['close'].diff()
+        gain = delta.where(delta > 0, 0.0)
+        loss = -delta.where(delta < 0, 0.0)
+        avg_gain = gain.ewm(alpha=1 / period, min_periods=period).mean()
+        avg_loss = loss.ewm(alpha=1 / period, min_periods=period).mean()
+        rs = avg_gain / avg_loss.replace(0, np.finfo(float).eps)
+        df[f'rsi_{period}'] = 100 - (100 / (1 + rs))
+        return df
+
+    def add_bollinger_bands(
+        self, df: pd.DataFrame, period: int = 20, num_std: float = 2.0
+    ) -> pd.DataFrame:
+        """Add Bollinger Bands."""
+        df['bb_mid'] = df['close'].rolling(period).mean()
+        bb_std = df['close'].rolling(period).std()
+        df['bb_upper'] = df['bb_mid'] + num_std * bb_std
+        df['bb_lower'] = df['bb_mid'] - num_std * bb_std
+        return df
+
+    def add_macd(
+        self, df: pd.DataFrame, fast: int = 12, slow: int = 26, signal: int = 9
+    ) -> pd.DataFrame:
+        """Add MACD indicator."""
+        ema_fast = df['close'].ewm(span=fast, adjust=False).mean()
+        ema_slow = df['close'].ewm(span=slow, adjust=False).mean()
+        df['macd'] = ema_fast - ema_slow
+        df['macd_signal'] = df['macd'].ewm(span=signal, adjust=False).mean()
+        df['macd_histogram'] = df['macd'] - df['macd_signal']
+        return df
+
     def add_technical_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         Add technical indicators to DataFrame.
@@ -330,7 +370,10 @@ class DataPreprocessor:
             df = self.add_volatility(df)
             df = self.add_price_momentum(df)
             df = self.add_volume_features(df)
-            
+            df = self.add_rsi(df)
+            df = self.add_bollinger_bands(df)
+            df = self.add_macd(df)
+
             print(f"Added {len(df.columns)} total columns")
         
         # Remove any rows with NaN created by indicators

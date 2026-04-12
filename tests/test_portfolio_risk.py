@@ -183,14 +183,14 @@ class TestRiskManager(unittest.TestCase):
         """Test drawdown check passes."""
         equity_curve = [100000, 102000, 98000, 101000]
         
-        violation = self.risk_mgr.check_drawdown(equity_curve)
+        violation = self.risk_mgr.check_drawdown_curve(equity_curve)
         self.assertIsNone(violation)
     
     def test_drawdown_check_fail(self):
         """Test drawdown check fails."""
         equity_curve = [100000, 102000, 84000]  # 16% drawdown
         
-        violation = self.risk_mgr.check_drawdown(equity_curve)
+        violation = self.risk_mgr.check_drawdown_curve(equity_curve)
         self.assertIsNotNone(violation)
         self.assertEqual(violation.violation_type, 'drawdown')
     

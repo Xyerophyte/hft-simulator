@@ -26,6 +26,8 @@ class TradeSignal:
     price: float
     reason: str
     ml_probability: Optional[float] = None
+    stop_loss: Optional[float] = None
+    target_price: Optional[float] = None
 
 
 class MomentumStrategy:
@@ -155,7 +157,21 @@ class MomentumStrategy:
         
         # Cap confidence at 1.0
         confidence = min(confidence, 1.0)
-        
+
+        # ATR-based stop-loss and take-profit
+        stop_loss_price = None
+        target_price_val = None
+        if signal != Signal.HOLD:
+            atr = row.get('atr_20', price * 0.005)
+            if pd.isna(atr) or atr <= 0:
+                atr = price * 0.005
+            if signal == Signal.BUY:
+                stop_loss_price = price - 2.0 * atr
+                target_price_val = price + 3.0 * atr
+            else:
+                stop_loss_price = price + 2.0 * atr
+                target_price_val = price - 3.0 * atr
+
         # Create signal
         trade_signal = TradeSignal(
             timestamp=timestamp,
@@ -163,7 +179,9 @@ class MomentumStrategy:
             confidence=confidence,
             price=price,
             reason=reason,
-            ml_probability=ml_prediction
+            ml_probability=ml_prediction,
+            stop_loss=stop_loss_price,
+            target_price=target_price_val
         )
         
         self.signals.append(trade_signal)
