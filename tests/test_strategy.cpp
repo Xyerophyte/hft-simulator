@@ -467,6 +467,7 @@ TEST_CASE("report: files are written with the expected structure", "[report]")
 
     CHECK(first_line(dir / "fills.csv") ==
           "ts_ns,time,order_id,side,price,qty,liquidity,fee,position_after,mid,queue_time_ns,queue_ahead_at_join,"
+          "bid_before,ask_before,bid_qty_before,ask_qty_before,queue_ahead_before,queue_behind_before,"
           "mid_after_1s,mid_after_10s,mid_after_60s");
     CHECK(line_count(dir / "fills.csv") == run.sim.fills().size() + 1);
     CHECK(first_line(dir / "pnl.csv") == "ts_ns,time,position,mid,net_pnl,gross_pnl,spread_capture,inventory_pnl,fees");

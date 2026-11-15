@@ -201,8 +201,31 @@ void Simulator::begin_event(Timestamp ts)
     saw_message_ = true;
     ++counters_.book_messages;
     ts = std::max(ts, now_); // tolerate a feed whose clock steps backwards
+    const bool new_instant = ts > now_;
     advance_time(ts);
     now_ = ts;
+    if (new_instant && !live_.empty()) {
+        remember_market_before();
+    }
+}
+
+/// Called once per timestamp, after our own actions due before it have taken
+/// effect and before its first message is applied. Only resting orders can be
+/// filled passively, so there is nothing to remember when we have none.
+void Simulator::remember_market_before()
+{
+    const OrderBook& bk = book();
+    const Level* bid = bk.best(Side::Buy);
+    const Level* ask = bk.best(Side::Sell);
+    before_.bid = bid != nullptr ? static_cast<Price>(bid->price) : 0;
+    before_.bid_qty = bid != nullptr ? static_cast<Qty>(bid->qty) : 0;
+    before_.ask = ask != nullptr ? static_cast<Price>(ask->price) : 0;
+    before_.ask_qty = ask != nullptr ? static_cast<Qty>(ask->qty) : 0;
+    for (const std::uint32_t idx : live_) {
+        OwnOrder& o = orders_[idx];
+        o.queue_ahead_before = o.queue_ahead;
+        o.level_qty_before = static_cast<Qty>(bk.qty_at(o.side, static_cast<std::uint32_t>(o.price)));
+    }
 }
 
 void Simulator::end_event()
@@ -717,6 +740,11 @@ void Simulator::apply_fill(std::uint32_t order_index, Qty qty, Price price, bool
     fill.mid2 = mid2_;
     fill.queue_time_ns = maker ? now_ - o.live_ts : 0;
     fill.queue_ahead_at_join = maker ? o.queue_ahead_at_join : 0;
+    if (maker) {
+        fill.before = before_;
+        fill.queue_ahead_before = o.queue_ahead_before;
+        fill.queue_behind_before = std::max<Qty>(0, o.level_qty_before - o.queue_ahead_before);
+    }
     fills_.push_back(fill);
 
     if (maker) {

@@ -222,6 +222,37 @@ TEST_CASE("sim: an order behind a queue fills only after the queue ahead has tra
     require_identity(sim);
 }
 
+TEST_CASE("sim: a fill records the book as it stood before the burst that caused it", "[sim][queue]")
+{
+    Probe probe;
+    Simulator sim(test_config(), probe);
+    Feed feed{sim};
+    probe.at(100, [&](TradingApi& api) { api.submit(Side::Buy, 10'000, 100); });
+
+    feed.add(100, 1, Side::Buy, 300, 10'000);  // ahead of us
+    feed.add(100, 2, Side::Sell, 300, 10'100);
+    feed.add(200, 3, Side::Buy, 200, 10'000);  // behind us
+    feed.add(300, 4, Side::Sell, 150, 10'100);
+
+    // One aggressor sweeps the bid: two messages, one timestamp. By the time
+    // the second one reaches us the book shows only what is left, but nobody
+    // could have acted on that. The fill must describe the book before the
+    // sweep started.
+    feed.exec(500, 1, 300);
+    CHECK(sim.fills().empty());
+    feed.exec(500, 3, 150);
+
+    REQUIRE(sim.fills().size() == 1);
+    const Fill& fill = sim.fills().front();
+    CHECK(fill.before.bid == 10'000);
+    CHECK(fill.before.ask == 10'100);
+    CHECK(fill.before.bid_qty == 500); // real orders only: ours is not in the replayed book
+    CHECK(fill.before.ask_qty == 450);
+    CHECK(fill.queue_ahead_before == 300);
+    CHECK(fill.queue_behind_before == 200);
+    require_identity(sim);
+}
+
 TEST_CASE("sim: a fill is capped by the volume that traded behind us", "[sim][queue]")
 {
     Probe probe;

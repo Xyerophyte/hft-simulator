@@ -111,12 +111,26 @@ struct OwnOrder {
     std::uint64_t join_seq = 0;      ///< Arrival sequence: real orders with a lower seq are ahead of us.
     Qty queue_ahead_at_join = 0;     ///< Displayed shares ahead of us at our price when we joined.
     Qty queue_ahead = 0;             ///< Of those, how many are still ahead.
+    Qty queue_ahead_before = 0;      ///< queue_ahead as it stood before the current instant (see MarketBefore).
+    Qty level_qty_before = 0;        ///< Displayed shares at our price at that moment.
 
     [[nodiscard]] Qty remaining() const noexcept { return qty - filled; }
     [[nodiscard]] bool working() const noexcept
     {
         return state == OrderState::PendingNew || state == OrderState::Live;
     }
+};
+
+/// The top of the book as it stood before the first message carrying the
+/// current timestamp: the last state a strategy could have reacted to before
+/// whatever happens at this instant. One aggressive order shows up in the feed
+/// as several messages with one timestamp, so the book in the middle of that
+/// burst is not something anyone could have acted on; this is.
+struct MarketBefore {
+    Price bid = 0; ///< 0 if that side was empty.
+    Price ask = 0;
+    Qty bid_qty = 0;
+    Qty ask_qty = 0;
 };
 
 struct Fill {
@@ -131,6 +145,9 @@ struct Fill {
     Price mid2 = 0;                   ///< Best bid + best ask (twice the mid) just before the fill.
     Timestamp queue_time_ns = 0;      ///< Maker fills: time the order had rested.
     Qty queue_ahead_at_join = 0;      ///< Maker fills: shares that were ahead when it joined.
+    MarketBefore before;              ///< Maker fills: the top of the book just before this instant.
+    Qty queue_ahead_before = 0;       ///< Maker fills: shares ahead of the order at that moment.
+    Qty queue_behind_before = 0;      ///< Maker fills: shares behind it at its price at that moment.
     std::array<Price, kMaxMarkouts> mid2_after{};   ///< Twice the mid at each markout horizon.
     std::array<bool, kMaxMarkouts> has_markout{};   ///< False if the data ended before the horizon.
 };
@@ -292,6 +309,7 @@ private:
     void begin_event(Timestamp ts);
     void end_event();
     void advance_time(Timestamp ts);
+    void remember_market_before();
 
     // Effects of market events on our resting orders.
     void on_real_execution(std::uint64_t ref, std::uint32_t shares, bool printable, std::uint32_t execution_price);
@@ -351,6 +369,7 @@ private:
     std::int64_t inventory2_ = 0;
     Price mid2_ = 0;
     double fees_ = 0.0;
+    MarketBefore before_;
 
     SimCounters counters_;
 };

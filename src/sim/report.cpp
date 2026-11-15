@@ -405,7 +405,8 @@ void write_report(const Simulator& sim, const Summary& s, const std::string& out
     // --- fills.csv -----------------------------------------------------------
     {
         std::ofstream out = open_for_write(dir / "fills.csv");
-        out << "ts_ns,time,order_id,side,price,qty,liquidity,fee,position_after,mid,queue_time_ns,queue_ahead_at_join";
+        out << "ts_ns,time,order_id,side,price,qty,liquidity,fee,position_after,mid,queue_time_ns,queue_ahead_at_join,"
+               "bid_before,ask_before,bid_qty_before,ask_qty_before,queue_ahead_before,queue_behind_before";
         for (const Timestamp h : cfg.markout_horizons_ns) {
             out << ",mid_after_" << horizon_label(h);
         }
@@ -416,7 +417,9 @@ void write_report(const Simulator& sim, const Summary& s, const std::string& out
                 << ',' << std::setprecision(4) << to_dollars(f.price) << ',' << f.qty << ','
                 << (f.maker ? 'M' : 'T') << ',' << std::setprecision(6) << f.fee << ',' << f.position_after << ','
                 << std::setprecision(5) << mid_dollars(f.mid2) << ',' << f.queue_time_ns << ','
-                << f.queue_ahead_at_join;
+                << f.queue_ahead_at_join << ',' << std::setprecision(4) << to_dollars(f.before.bid) << ','
+                << to_dollars(f.before.ask) << ',' << f.before.bid_qty << ',' << f.before.ask_qty << ','
+                << f.queue_ahead_before << ',' << f.queue_behind_before;
             for (std::size_t h = 0; h < cfg.markout_horizons_ns.size(); ++h) {
                 out << ',';
                 if (f.has_markout[h]) {
