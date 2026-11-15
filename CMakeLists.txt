@@ -39,6 +39,12 @@ add_library(hftsim STATIC
 target_include_directories(hftsim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(hftsim PUBLIC hftsim_options)
 
+# --- command-line tools -----------------------------------------------------
+foreach(app itch_gen)
+    add_executable(${app} apps/${app}.cpp)
+    target_link_libraries(${app} PRIVATE hftsim)
+endforeach()
+
 # --- tests ------------------------------------------------------------------
 if(HFTSIM_BUILD_TESTS)
     enable_testing()
