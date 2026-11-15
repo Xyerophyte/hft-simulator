@@ -12,8 +12,14 @@
 // profitability. Use it to check that the machinery is correct.
 //
 // The stream is always internally consistent: every execute, cancel, delete
-// and replace refers to a live order, executions hit the front of the queue
-// at the best price, and the book is never crossed.
+// and replace refers to a live order, ordinary executions hit the front of
+// the queue at the best price, and the book is never crossed.
+//
+// It also reproduces one feature of the real feed that matters to a
+// simulator: now and then an order that is NOT at the front of its queue is
+// executed at a price one tick better than the one it is displayed at, the
+// way Nasdaq reports an order that is ranked at a more aggressive price than
+// it shows.
 
 #include <cstddef>
 #include <cstdint>
@@ -78,6 +84,7 @@ private:
     bool do_cancel(std::vector<std::byte>& out, std::uint16_t locate);
     bool do_replace(std::vector<std::byte>& out, std::uint16_t locate);
     bool do_execute(std::vector<std::byte>& out, std::uint16_t locate);
+    bool do_ranked_execute(std::vector<std::byte>& out, std::uint16_t locate, Side side);
     void do_hidden_trade(std::vector<std::byte>& out, std::uint16_t locate);
 
     void emit_add(std::vector<std::byte>& out, std::uint16_t locate, Side side, std::uint32_t shares,

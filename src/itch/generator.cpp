@@ -378,6 +378,12 @@ bool Generator::do_execute(std::vector<std::byte>& out, std::uint16_t locate)
 
     // One aggressor may sweep several resting orders; all resulting messages
     // carry the same timestamp, as on a real feed.
+    // Occasionally: an order displayed here but ranked one tick better trades
+    // at that better price, out of queue order.
+    if (rng_.below(12) == 0 && do_ranked_execute(out, locate, side)) {
+        return true;
+    }
+
     std::uint32_t remaining = pick_shares();
     bool any = false;
     for (int fills = 0; fills < 3 && remaining > 0; ++fills) {
@@ -413,6 +419,45 @@ bool Generator::do_execute(std::vector<std::byte>& out, std::uint16_t locate)
         any = true;
     }
     return any;
+}
+
+bool Generator::do_ranked_execute(std::vector<std::byte>& out, std::uint16_t locate, Side side)
+{
+    const OrderBook& book = builder_.book(locate);
+    const Level* level = book.best(side);
+    const Level* opp = book.best(opposite(side));
+    if (level == nullptr || opp == nullptr) {
+        return false;
+    }
+    // One tick more aggressive than displayed, and still inside the spread.
+    const auto tick = static_cast<std::int64_t>(config_.tick);
+    const std::int64_t ranked =
+        side == Side::Buy ? static_cast<std::int64_t>(level->price) + tick : static_cast<std::int64_t>(level->price) - tick;
+    const bool inside = side == Side::Buy ? ranked < static_cast<std::int64_t>(opp->price)
+                                          : ranked > static_cast<std::int64_t>(opp->price);
+    if (!inside) {
+        return false;
+    }
+
+    // Some order in the queue, usually not the first.
+    std::uint32_t idx = level->head;
+    for (std::uint32_t steps = rng_.below(5); steps > 0 && builder_.pool()[idx].next != kNullIndex; --steps) {
+        idx = builder_.pool()[idx].next;
+    }
+    const std::uint64_t ref = ref_of_node_[idx];
+    const std::uint32_t qty = builder_.pool()[idx].qty;
+
+    OrderExecutedWithPrice m;
+    m.h = make_header(locate, now_);
+    m.order_ref = ref;
+    m.executed_shares = std::min(pick_shares(), qty);
+    m.match_number = next_match_++;
+    m.printable = 'Y';
+    m.execution_price = static_cast<std::uint32_t>(ranked);
+    encode(out, m);
+    builder_.execute(ref, m.executed_shares);
+    ++emitted_;
+    return true;
 }
 
 void Generator::do_hidden_trade(std::vector<std::byte>& out, std::uint16_t locate)
