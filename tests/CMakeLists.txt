@@ -11,6 +11,7 @@ endif()
 
 add_executable(hftsim_tests
     test_endian.cpp
+    test_itch_wire.cpp
 )
 target_link_libraries(hftsim_tests PRIVATE hftsim Catch2::Catch2WithMain)
 
