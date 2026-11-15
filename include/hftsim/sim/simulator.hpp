@@ -153,6 +153,12 @@ struct SimCounters {
     std::uint64_t late_cancels = 0;         ///< Cancel that reached the exchange after the order was filled.
     std::uint64_t maker_fills = 0;
     std::uint64_t taker_fills = 0;
+
+    /// Maker fills at our own price while orders that were ahead of us were
+    /// still resting. A first-in-first-out queue cannot produce one, so this
+    /// must stay at zero; anything else means the feed did something the
+    /// fill rules do not model.
+    std::uint64_t fills_out_of_queue_order = 0;
 };
 
 /// The part of the simulator a strategy is allowed to touch.

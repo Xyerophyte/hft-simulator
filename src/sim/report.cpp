@@ -307,6 +307,8 @@ std::string format_summary(const Summary& s)
     }
     os << std::setprecision(1) << "queue               " << s.avg_queue_ahead_at_join << " shares ahead on joining, "
        << std::setprecision(2) << s.avg_queue_time_s << " s average wait to fill\n";
+    os << "queue-order check   " << s.counters.fills_out_of_queue_order << " of " << s.counters.maker_fills
+       << " maker fills happened with orders still ahead of us\n";
     return os.str();
 }
 
@@ -360,6 +362,7 @@ void write_report(const Simulator& sim, const Summary& s, const std::string& out
             o.field("late_cancels", s.counters.late_cancels);
             o.field("maker_fills", s.counters.maker_fills);
             o.field("taker_fills", s.counters.taker_fills);
+            o.field("fills_out_of_queue_order", s.counters.fills_out_of_queue_order);
             o.field("shares_bought", static_cast<std::int64_t>(s.shares_bought));
             o.field("shares_sold", static_cast<std::int64_t>(s.shares_sold));
             o.field("maker_shares", static_cast<std::int64_t>(s.maker_shares));

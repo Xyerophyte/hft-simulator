@@ -362,6 +362,9 @@ void Simulator::on_real_execution(std::uint64_t ref, std::uint32_t shares, bool 
         if (!printable || available == 0) {
             continue;
         }
+        if (o.queue_ahead > 0) {
+            ++counters_.fills_out_of_queue_order;
+        }
         const Qty qty = std::min(o.remaining(), available);
         apply_fill(idx, qty, o.price, true);
         available -= qty;

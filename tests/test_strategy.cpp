@@ -330,6 +330,11 @@ TEST_CASE("end to end: invariants hold for a full simulated session", "[strategy
     // The session was closed out.
     CHECK(sim.position() == 0);
 
+    // The synthetic feed is strictly first-in-first-out, so a trade behind us
+    // can only happen once everything that was ahead of us has gone. If the
+    // queue bookkeeping drifted, this would catch it.
+    CHECK(c.fills_out_of_queue_order == 0);
+
     // Exact accounting identity, and the dollar figures derived from it.
     CHECK(2 * sim.cash() + sim.position() * sim.mid2() == sim.spread_capture2() + sim.inventory2());
     CHECK(sim.gross_pnl() == Approx(sim.spread_capture() + sim.inventory_pnl()).margin(1e-9));
