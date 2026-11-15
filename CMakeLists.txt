@@ -12,6 +12,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(HFTSIM_BUILD_TESTS "Build the unit tests" ON)
+option(HFTSIM_BUILD_BENCH "Build the benchmarks" ON)
 option(HFTSIM_WERROR "Treat compiler warnings as errors" ON)
 option(HFTSIM_NATIVE "Optimise Release builds for this machine's CPU (-march=native)" ON)
 set(HFTSIM_SANITIZE "" CACHE STRING "Sanitizers to enable, e.g. address,undefined")
@@ -52,4 +53,9 @@ endforeach()
 if(HFTSIM_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+# --- benchmarks -------------------------------------------------------------
+if(HFTSIM_BUILD_BENCH)
+    add_subdirectory(bench)
 endif()
