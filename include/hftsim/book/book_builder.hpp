@@ -18,6 +18,7 @@
 #include "hftsim/book/order_pool.hpp"
 #include "hftsim/flat_map.hpp"
 #include "hftsim/types.hpp"
+#include "hftsim/util/prefetch.hpp"
 
 namespace hftsim {
 
@@ -107,14 +108,14 @@ public:
     // a few events in between (see the lookahead in itch/parser.hpp).
 
     /// An event for `ref` is coming: fetch its slot in the reference index.
-    void prefetch_index(std::uint64_t ref) const noexcept { index_.prefetch(ref); }
+    HFTSIM_ALWAYS_INLINE void prefetch_index(std::uint64_t ref) const noexcept { index_.prefetch(ref); }
 
     /// The index slot has arrived: look the order up and fetch the order.
-    void prefetch_order(std::uint64_t ref) const noexcept
+    HFTSIM_ALWAYS_INLINE void prefetch_order(std::uint64_t ref) const noexcept
     {
         const std::uint32_t idx = index_.find(ref);
         if (idx != FlatMap64::npos) {
-            __builtin_prefetch(&pool_[idx]);
+            prefetch_read(&pool_[idx]);
         }
     }
 

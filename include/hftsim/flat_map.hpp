@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "hftsim/util/huge_page_allocator.hpp"
+#include "hftsim/util/prefetch.hpp"
 
 namespace hftsim {
 
@@ -59,7 +60,7 @@ public:
     [[nodiscard]] bool contains(Key key) const noexcept { return find(key) != npos; }
 
     /// Hint that `key` is about to be looked up: start loading its slot.
-    void prefetch(Key key) const noexcept { __builtin_prefetch(slots_.data() + home(key)); }
+    HFTSIM_ALWAYS_INLINE void prefetch(Key key) const noexcept { prefetch_read(slots_.data() + home(key)); }
 
     /// Insert a new key. Returns false, leaving the map unchanged, if the key
     /// is already present.

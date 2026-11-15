@@ -20,6 +20,7 @@
 #include "hftsim/itch/reader.hpp"
 #include "hftsim/sim/report.hpp"
 #include "hftsim/util/args.hpp"
+#include "hftsim/util/prefetch.hpp"
 
 using namespace hftsim;
 
@@ -76,7 +77,7 @@ struct StatsHandler {
     }
 
     // Let the parser announce upcoming orders so their memory is fetched early.
-    void prefetch(const itch::Upcoming& upcoming, itch::Stage stage) const noexcept
+    HFTSIM_ALWAYS_INLINE void prefetch(const itch::Upcoming& upcoming, itch::Stage stage) const noexcept
     {
         if (with_books) {
             handler.prefetch(upcoming, stage);

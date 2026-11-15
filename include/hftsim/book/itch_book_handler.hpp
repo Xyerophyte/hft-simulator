@@ -6,6 +6,7 @@
 
 #include "hftsim/book/book_builder.hpp"
 #include "hftsim/itch/parser.hpp"
+#include "hftsim/util/prefetch.hpp"
 
 namespace hftsim {
 
@@ -36,7 +37,7 @@ struct ItchBookHandler : itch::NullHandler {
 struct PrefetchingItchBookHandler : ItchBookHandler {
     using ItchBookHandler::ItchBookHandler;
 
-    void prefetch(const itch::Upcoming& u, itch::Stage stage) const noexcept
+    HFTSIM_ALWAYS_INLINE void prefetch(const itch::Upcoming& u, itch::Stage stage) const noexcept
     {
         switch (stage) {
         case itch::Stage::Far:
