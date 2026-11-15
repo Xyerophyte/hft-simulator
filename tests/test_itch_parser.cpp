@@ -1,11 +1,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <span>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "hftsim/book/book_builder.hpp"
+#include "hftsim/book/itch_book_handler.hpp"
 #include "hftsim/itch/generator.hpp"
 #include "hftsim/itch/messages.hpp"
 #include "hftsim/itch/parser.hpp"
@@ -220,4 +225,224 @@ TEST_CASE("StreamReader: chunked reading gives the same result as one in-memory 
     }
 
     std::fclose(file);
+}
+
+// ---------------------------------------------------------------------------
+// Lookahead (announcements of upcoming order messages)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Records what the parser announces at each stage and checks every
+/// announcement against the message that then arrives.
+struct Announcements : NullHandler {
+    using NullHandler::on;
+
+    void prefetch(const Upcoming& u, Stage stage) { pending[static_cast<std::size_t>(stage)][u.ref].push_back(u); }
+
+    /// The message announced as `expected` has arrived.
+    void arrived(const Upcoming& expected)
+    {
+        ++dispatched;
+        for (std::size_t s = 0; s < kStages; ++s) {
+            if (!stage_enabled[s]) {
+                continue;
+            }
+            std::deque<Upcoming>& queue = pending[s][expected.ref];
+            if (queue.empty()) {
+                ++unannounced;
+                continue;
+            }
+            const Upcoming got = queue.front();
+            queue.pop_front();
+            if (got.type != expected.type || got.ref != expected.ref || got.new_ref != expected.new_ref) {
+                ++wrong;
+            }
+        }
+    }
+
+    template <class M>
+    static Upcoming describe(const M&, std::uint64_t ref, std::uint64_t new_ref = 0)
+    {
+        Upcoming u;
+        u.type = M::kType;
+        u.ref = ref;
+        u.new_ref = new_ref;
+        return u;
+    }
+
+    void on(const AddOrder& m) { arrived(describe(m, m.order_ref)); }
+    void on(const AddOrderMpid& m) { arrived(describe(m, m.order_ref)); }
+    void on(const OrderExecuted& m) { arrived(describe(m, m.order_ref)); }
+    void on(const OrderExecutedWithPrice& m) { arrived(describe(m, m.order_ref)); }
+    void on(const OrderCancel& m) { arrived(describe(m, m.order_ref)); }
+    void on(const OrderDelete& m) { arrived(describe(m, m.order_ref)); }
+    void on(const OrderReplace& m) { arrived(describe(m, m.original_ref, m.new_ref)); }
+
+    /// Announcements that were never followed by their message.
+    [[nodiscard]] std::uint64_t leftover() const
+    {
+        std::uint64_t n = 0;
+        for (const auto& stage : pending) {
+            for (const auto& [ref, queue] : stage) {
+                n += queue.size();
+            }
+        }
+        return n;
+    }
+
+    bool stage_enabled[kStages] = {true, true};
+    std::unordered_map<std::uint64_t, std::deque<Upcoming>> pending[kStages];
+    std::uint64_t dispatched = 0;
+    std::uint64_t unannounced = 0;
+    std::uint64_t wrong = 0;
+};
+
+static_assert(PrefetchingHandler<Announcements>);
+static_assert(!PrefetchingHandler<Counter>);
+
+std::vector<std::byte> small_stream()
+{
+    GeneratorConfig config;
+    config.seed = 31;
+    config.symbols = 2;
+    config.order_messages = 3'000;
+    return generate(config);
+}
+
+} // namespace
+
+TEST_CASE("lookahead: every order message is announced once per stage, correctly, before it arrives",
+          "[itch][parser][prefetch]")
+{
+    const std::vector<std::byte> stream = small_stream();
+
+    // Distances including zero (stage off), one, the near stage further ahead
+    // than the far one, and far beyond anything the stream needs.
+    const LookaheadDistances cases[] = {{16, 4}, {1, 1}, {2, 7}, {64, 32}, {5000, 5000}, {8, 0}, {0, 3}, {0, 0}};
+    for (const LookaheadDistances& d : cases) {
+        CAPTURE(d.far, d.near);
+        Announcements handler;
+        handler.stage_enabled[0] = d.far > 0;
+        handler.stage_enabled[1] = d.near > 0;
+
+        Cursor cursor{std::span<const std::byte>(stream)};
+        cursor.set_lookahead(d);
+        std::uint64_t messages = 0;
+        while (cursor.has_next()) {
+            cursor.next(handler);
+            ++messages;
+        }
+
+        CHECK(cursor.position() == stream.data() + stream.size());
+        CHECK(messages > 3'000);
+        CHECK(handler.dispatched >= 3'000 - 100); // all but the few non-displayed trades
+        CHECK(handler.unannounced == 0);
+        CHECK(handler.wrong == 0);
+        CHECK(handler.leftover() == 0);
+    }
+}
+
+TEST_CASE("lookahead: stays inside the buffer at every truncation point", "[itch][parser][prefetch]")
+{
+    // The buffer handed to the cursor is an exact-size copy, so under
+    // AddressSanitizer any read past its end fails the test run.
+    const std::vector<std::byte> stream = small_stream();
+    const std::size_t limit = 4'000; // the first ~110 messages, cut at every byte
+
+    for (std::size_t cut = 0; cut <= limit; ++cut) {
+        const std::vector<std::byte> truncated(stream.begin(), stream.begin() + static_cast<std::ptrdiff_t>(cut));
+        Announcements handler;
+        Cursor cursor{std::span<const std::byte>(truncated)};
+        while (cursor.has_next()) {
+            cursor.next(handler);
+        }
+        // Only whole messages were consumed, each one announced first, and
+        // nothing was announced from the incomplete tail.
+        REQUIRE(handler.unannounced == 0);
+        REQUIRE(handler.wrong == 0);
+        REQUIRE(handler.leftover() == 0);
+        REQUIRE(static_cast<std::size_t>(cursor.position() - truncated.data()) <= cut);
+    }
+}
+
+TEST_CASE("lookahead: malformed and zero-length frames are skipped, not announced", "[itch][parser][prefetch]")
+{
+    std::vector<std::byte> buf;
+    encode(buf, make_add(1));
+    append_raw(buf, 0, 'A');                                               // zero-length frame
+    append_raw(buf, 5, 'D');                                               // a delete too short to hold a reference
+    append_raw(buf, static_cast<std::uint16_t>(AddOrder::kSize + 1), 'A'); // an add of the wrong size
+    append_raw(buf, 7, 'z');                                               // unknown type
+    encode(buf, make_add(2));
+    encode(buf, make_delete(1));
+
+    Announcements handler;
+    const ParseResult r = parse(std::span<const std::byte>(buf), handler);
+    CHECK(r.consumed == buf.size());
+    CHECK(r.messages == 3);
+    CHECK(r.malformed == 3);
+    CHECK(r.unknown == 1);
+    CHECK(handler.dispatched == 3);
+    CHECK(handler.unannounced == 0);
+    CHECK(handler.wrong == 0);
+    CHECK(handler.leftover() == 0); // the malformed frames were never announced
+}
+
+TEST_CASE("prefetching builds exactly the same books", "[itch][parser][prefetch]")
+{
+    GeneratorConfig config;
+    config.seed = 77;
+    config.symbols = 6;
+    config.order_messages = 150'000;
+    const std::vector<std::byte> stream = generate(config);
+
+    BookBuilder plain;
+    ItchBookHandler plain_handler(plain);
+    const ParseResult a = parse(std::span<const std::byte>(stream), plain_handler);
+
+    BookBuilder hinted;
+    PrefetchingItchBookHandler hinted_handler(hinted);
+    const ParseResult b = parse(std::span<const std::byte>(stream), hinted_handler);
+
+    CHECK(a.messages == b.messages);
+    CHECK(a.consumed == b.consumed);
+    CHECK(plain.live_orders() == hinted.live_orders());
+    CHECK(plain.next_seq() == hinted.next_seq());
+    CHECK(plain.stats().adds == hinted.stats().adds);
+    CHECK(plain.stats().executions == hinted.stats().executions);
+    CHECK(plain.stats().unknown_refs == 0);
+    CHECK(hinted.stats().unknown_refs == 0);
+
+    for (std::uint32_t i = 1; i <= config.symbols; ++i) {
+        const auto locate = static_cast<std::uint16_t>(i);
+        for (const Side side : {Side::Buy, Side::Sell}) {
+            const auto x = plain.book(locate).levels(side);
+            const auto y = hinted.book(locate).levels(side);
+            REQUIRE(x.size() == y.size());
+            for (std::size_t n = 0; n < x.size(); ++n) {
+                REQUIRE(x[n].price == y[n].price);
+                REQUIRE(x[n].qty == y[n].qty);
+                REQUIRE(x[n].order_count == y[n].order_count);
+            }
+        }
+        REQUIRE(hinted.book(locate).check_invariants(hinted.pool()));
+    }
+}
+
+TEST_CASE("book hints are safe for orders that do not exist", "[book][prefetch]")
+{
+    BookBuilder b;
+    b.add(1, 10, Side::Buy, 100, 10'000);
+
+    // None of these may crash or change anything.
+    b.prefetch_index(999);
+    b.prefetch_order(999);
+    b.prefetch_index(10);
+    b.prefetch_order(10);
+
+    CHECK(b.live_orders() == 1);
+    CHECK(b.stats().unknown_refs == 0);
+    CHECK(b.book(1).qty_at(Side::Buy, 10'000) == 100);
+    CHECK(b.book(1).check_invariants(b.pool()));
 }

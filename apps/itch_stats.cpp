@@ -75,7 +75,15 @@ struct StatsHandler {
         }
     }
 
-    ItchBookHandler handler;
+    // Let the parser announce upcoming orders so their memory is fetched early.
+    void prefetch(const itch::Upcoming& upcoming, itch::Stage stage) const noexcept
+    {
+        if (with_books) {
+            handler.prefetch(upcoming, stage);
+        }
+    }
+
+    PrefetchingItchBookHandler handler;
     bool with_books;
     std::array<std::uint64_t, 256> counts{};
     std::vector<std::uint64_t> per_locate = std::vector<std::uint64_t>(65'536, 0); ///< Messages per security.

@@ -100,6 +100,24 @@ public:
         return true;
     }
 
+    // --- cache hints -------------------------------------------------------
+    // None of these changes any state; they only start memory loads early so
+    // that a later event finds its data in cache. Each one reads what the
+    // previous one fetched, so they are meant to be called in this order with
+    // a few events in between (see the lookahead in itch/parser.hpp).
+
+    /// An event for `ref` is coming: fetch its slot in the reference index.
+    void prefetch_index(std::uint64_t ref) const noexcept { index_.prefetch(ref); }
+
+    /// The index slot has arrived: look the order up and fetch the order.
+    void prefetch_order(std::uint64_t ref) const noexcept
+    {
+        const std::uint32_t idx = index_.find(ref);
+        if (idx != FlatMap64::npos) {
+            __builtin_prefetch(&pool_[idx]);
+        }
+    }
+
     // --- queries -----------------------------------------------------------
 
     /// The live order with this reference, or nullptr. The pointer is

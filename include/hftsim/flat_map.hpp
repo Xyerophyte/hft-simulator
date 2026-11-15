@@ -58,6 +58,9 @@ public:
 
     [[nodiscard]] bool contains(Key key) const noexcept { return find(key) != npos; }
 
+    /// Hint that `key` is about to be looked up: start loading its slot.
+    void prefetch(Key key) const noexcept { __builtin_prefetch(slots_.data() + home(key)); }
+
     /// Insert a new key. Returns false, leaving the map unchanged, if the key
     /// is already present.
     bool insert(Key key, Value value)
