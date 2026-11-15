@@ -66,6 +66,8 @@ struct StatsHandler {
         ++per_locate[m.h.locate];
         if constexpr (std::is_same_v<M, itch::StockDirectory>) {
             symbols[m.h.locate] = m.stock;
+            etp[m.h.locate] = m.etp_flag;
+            issue[m.h.locate] = {m.issue_classification, m.issue_subtype[0], m.issue_subtype[1]};
         }
         if (first_ts == 0) {
             first_ts = m.h.timestamp;
@@ -89,6 +91,9 @@ struct StatsHandler {
     std::array<std::uint64_t, 256> counts{};
     std::vector<std::uint64_t> per_locate = std::vector<std::uint64_t>(65'536, 0); ///< Messages per security.
     std::vector<itch::Symbol> symbols = std::vector<itch::Symbol>(65'536);
+    std::vector<char> etp = std::vector<char>(65'536, ' '); ///< 'Y' for exchange-traded products.
+    /// Issue classification and two-character sub-type from the stock directory.
+    std::vector<std::array<char, 3>> issue = std::vector<std::array<char, 3>>(65'536, {' ', ' ', ' '});
     Timestamp first_ts = 0;
     Timestamp last_ts = 0;
 };
@@ -178,7 +183,8 @@ int main(int argc, char** argv)
                 return handler.per_locate[a] != handler.per_locate[b] ? handler.per_locate[a] > handler.per_locate[b]
                                                                       : a < b;
             });
-            std::printf("\nmost active securities\n%-10s %8s %14s %8s\n", "symbol", "locate", "messages", "share");
+            std::printf("\nmost active securities\n%-10s %8s %14s %8s %4s %6s\n", "symbol", "locate", "messages", "share",
+                        "etp", "issue");
             std::size_t shown = 0;
             for (const std::uint32_t locate : order) {
                 if (shown == top || handler.per_locate[locate] == 0) {
@@ -188,10 +194,12 @@ int main(int argc, char** argv)
                     continue; // system-wide messages carry locate 0
                 }
                 const std::string name(handler.symbols[locate].view());
-                std::printf("%-10s %8u %14llu %7.2f%%\n", name.c_str(), locate,
+                std::printf("%-10s %8u %14llu %7.2f%% %4c %4c/%c%c\n", name.c_str(), locate,
                             static_cast<unsigned long long>(handler.per_locate[locate]),
                             100.0 * static_cast<double>(handler.per_locate[locate]) /
-                                static_cast<double>(result.parse.messages));
+                                static_cast<double>(result.parse.messages),
+                            handler.etp[locate], handler.issue[locate][0], handler.issue[locate][1],
+                            handler.issue[locate][2]);
                 ++shown;
             }
         }
