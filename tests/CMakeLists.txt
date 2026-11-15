@@ -14,6 +14,7 @@ add_executable(hftsim_tests
     test_itch_wire.cpp
     test_flat_map.cpp
     test_order_book.cpp
+    test_generator.cpp
 )
 target_link_libraries(hftsim_tests PRIVATE hftsim Catch2::Catch2WithMain)
 

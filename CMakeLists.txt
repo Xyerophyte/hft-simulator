@@ -33,10 +33,11 @@ if(HFTSIM_SANITIZE)
 endif()
 
 # --- library ----------------------------------------------------------------
-# Header-only so far.
-add_library(hftsim INTERFACE)
-target_include_directories(hftsim INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(hftsim INTERFACE hftsim_options)
+add_library(hftsim STATIC
+    src/itch/generator.cpp
+)
+target_include_directories(hftsim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(hftsim PUBLIC hftsim_options)
 
 # --- tests ------------------------------------------------------------------
 if(HFTSIM_BUILD_TESTS)
