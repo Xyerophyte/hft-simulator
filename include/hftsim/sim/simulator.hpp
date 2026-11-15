@@ -23,6 +23,10 @@
 //     executed quantity.
 //   * A real order at a WORSE price than ours trades: the aggressor traded
 //     through our price, so we are filled, up to the executed quantity.
+//   * "Price" in these rules is the price the trade happened at. The feed
+//     reports it separately when it differs from the order's displayed
+//     price (orders shown at one price but ranked at a better one); such a
+//     trade says nothing about the queue at the displayed price.
 //   * A real order is ADDED on the other side at a price that crosses ours:
 //     it would have matched against us instead of resting. We are filled, up
 //     to its size, at our price.
@@ -157,7 +161,8 @@ struct SimCounters {
     /// Maker fills at our own price while orders that were ahead of us were
     /// still resting. A first-in-first-out queue cannot produce one, so this
     /// must stay at zero; anything else means the feed did something the
-    /// fill rules do not model.
+    /// fill rules do not model. It was not zero at first: see the note on
+    /// execution prices in Simulator::on_real_execution.
     std::uint64_t fills_out_of_queue_order = 0;
 };
 
@@ -289,7 +294,7 @@ private:
     void advance_time(Timestamp ts);
 
     // Effects of market events on our resting orders.
-    void on_real_execution(std::uint64_t ref, std::uint32_t shares, bool printable);
+    void on_real_execution(std::uint64_t ref, std::uint32_t shares, bool printable, std::uint32_t execution_price);
     void on_real_removal(std::uint64_t ref, std::uint32_t shares, bool whole_order);
     void on_real_add(Side side, std::uint32_t shares, std::uint32_t price);
 

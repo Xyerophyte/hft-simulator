@@ -112,6 +112,17 @@ struct Feed {
         m.printable = printable;
         sim.on(m);
     }
+    /// An execution at a price different from the order's displayed price.
+    void exec_at(Timestamp ts, std::uint64_t ref, std::uint32_t shares, std::uint32_t execution_price)
+    {
+        itch::OrderExecutedWithPrice m;
+        m.h = header(ts);
+        m.order_ref = ref;
+        m.executed_shares = shares;
+        m.printable = 'Y';
+        m.execution_price = execution_price;
+        sim.on(m);
+    }
     void cancel(Timestamp ts, std::uint64_t ref, std::uint32_t shares)
     {
         itch::OrderCancel m;
@@ -891,4 +902,127 @@ TEST_CASE("sim: configuration is validated", "[sim]")
     Feed feed{sim};
     feed.add(100, 1, Side::Buy, 300, 10'000);
     CHECK_THROWS_AS(sim.set_locate(5), std::logic_error);
+}
+
+// ---------------------------------------------------------------------------
+// Executions reported with their own price
+// ---------------------------------------------------------------------------
+//
+// Nasdaq can display an order at one price while ranking it at a more
+// aggressive one. When it trades, the feed reports the execution price
+// separately. Real data showed that treating such a trade as if it had
+// happened at the displayed price credits fills that never would have
+// occurred: it looks like an order at the back of the queue trading before
+// the front. These scenarios pin the correct behaviour down.
+
+TEST_CASE("sim: a trade at a better hidden price does not fill orders at the displayed price", "[sim][fills]")
+{
+    Probe probe;
+    Simulator sim(test_config(), probe);
+    Feed feed{sim};
+    probe.at(100, [&](TradingApi& api) { api.submit(Side::Buy, 10'000, 100); });
+
+    feed.add(100, 1, Side::Buy, 300, 10'000);  // ahead of us
+    feed.add(100, 2, Side::Sell, 300, 10'300);
+    feed.add(200, 3, Side::Buy, 200, 10'000);  // behind us, displayed at 10,000 but ranked at 10,100
+    REQUIRE(sim.orders().at(0).state == OrderState::Live);
+    REQUIRE(sim.orders().at(0).queue_ahead == 300);
+
+    // The order behind us trades at 10,100. A seller who got 10,100 was not
+    // necessarily willing to sell at 10,000, where we are: no fill.
+    feed.exec_at(300, 3, 100, 10'100);
+    CHECK(sim.fills().empty());
+    CHECK(sim.orders().at(0).queue_ahead == 300); // it was behind us: our queue is untouched
+
+    // An order AHEAD of us trading at a better price still leaves the queue.
+    feed.exec_at(400, 1, 120, 10'100);
+    CHECK(sim.fills().empty());
+    CHECK(sim.orders().at(0).queue_ahead == 180);
+
+    // An ordinary execution of the order behind us, at the displayed price,
+    // while 180 shares are still ahead of us, cannot happen in a FIFO queue;
+    // and one at the front does not fill us either.
+    feed.exec(500, 1, 180);
+    CHECK(sim.fills().empty());
+    CHECK(sim.orders().at(0).queue_ahead == 0);
+
+    // Now we are at the front: an execution behind us at our price fills us.
+    feed.exec(600, 3, 50);
+    REQUIRE(sim.fills().size() == 1);
+    CHECK(sim.fills()[0].qty == 50);
+    CHECK(sim.fills()[0].price == 10'000);
+    CHECK(sim.counters().fills_out_of_queue_order == 0);
+}
+
+TEST_CASE("sim: displayed at the price of a hidden-ranked trade, we trade first", "[sim][fills]")
+{
+    Probe probe;
+    Simulator sim(test_config(), probe);
+    Feed feed{sim};
+    probe.at(100, [&](TradingApi& api) { api.submit(Side::Buy, 10'100, 100); }); // inside the spread, alone
+
+    feed.add(100, 1, Side::Buy, 300, 10'000);
+    feed.add(100, 2, Side::Sell, 300, 10'300);
+    feed.add(200, 3, Side::Buy, 200, 10'000); // displayed at 10,000, ranked (hidden) at 10,100
+    REQUIRE(sim.orders().at(0).state == OrderState::Live);
+    REQUIRE(sim.orders().at(0).queue_ahead == 0);
+
+    // It trades at 10,100, the price we are displayed at. Displayed orders
+    // have priority over hidden ones at the same price, so the seller would
+    // have met us first.
+    feed.exec_at(300, 3, 150, 10'100);
+    REQUIRE(sim.fills().size() == 1);
+    CHECK(sim.fills()[0].qty == 100);
+    CHECK(sim.fills()[0].price == 10'100);
+    CHECK(sim.counters().fills_out_of_queue_order == 0);
+}
+
+TEST_CASE("sim: a hidden-ranked trade at our price does not jump displayed orders ahead of us", "[sim][fills]")
+{
+    Probe probe;
+    Simulator sim(test_config(), probe);
+    Feed feed{sim};
+    probe.at(150, [&](TradingApi& api) { api.submit(Side::Buy, 10'100, 100); });
+
+    feed.add(100, 1, Side::Buy, 300, 10'000);
+    feed.add(100, 2, Side::Sell, 300, 10'300);
+    feed.add(150, 4, Side::Buy, 50, 10'100);  // a displayed order at 10,100; we join behind it
+    feed.add(200, 3, Side::Buy, 200, 10'000);
+    REQUIRE(sim.orders().at(0).state == OrderState::Live);
+    REQUIRE(sim.orders().at(0).queue_ahead == 50);
+
+    // By the exchange's own rules this trade should have gone to order 4
+    // first. The feed says otherwise, so something is going on that we cannot
+    // see; the conservative reading is that we would not have traded either.
+    feed.exec_at(300, 3, 100, 10'100);
+    CHECK(sim.fills().empty());
+    CHECK(sim.orders().at(0).queue_ahead == 50);
+}
+
+TEST_CASE("sim: trading through is judged by the execution price, not the displayed price", "[sim][fills]")
+{
+    Probe probe;
+    Simulator sim(test_config(), probe);
+    Feed feed{sim};
+    probe.at(100, [&](TradingApi& api) {
+        api.submit(Side::Buy, 10'200, 100); // order 1: above the hidden-ranked price
+        api.submit(Side::Buy, 10'000, 100); // order 2: at the displayed price
+    });
+
+    feed.add(100, 1, Side::Buy, 10, 9'900);
+    feed.add(100, 2, Side::Sell, 300, 10'400);
+    feed.add(200, 3, Side::Buy, 500, 10'000); // behind order 2; displayed at 10,000, ranked at 10,100
+    REQUIRE(sim.orders().at(0).state == OrderState::Live);
+    REQUIRE(sim.orders().at(1).state == OrderState::Live);
+
+    feed.exec_at(300, 3, 250, 10'100);
+
+    // The seller accepted 10,100, so it would have taken our 10,200 bid
+    // first. Our bid at 10,000 is below where the trade happened: untouched.
+    REQUIRE(sim.fills().size() == 1);
+    CHECK(sim.fills()[0].order_id == 1);
+    CHECK(sim.fills()[0].price == 10'200);
+    CHECK(sim.fills()[0].qty == 100);
+    CHECK(sim.orders().at(1).filled == 0);
+    require_identity(sim);
 }

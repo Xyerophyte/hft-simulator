@@ -86,7 +86,7 @@ void Simulator::on(const itch::OrderExecuted& m)
         return;
     }
     begin_event(m.h.timestamp);
-    on_real_execution(m.order_ref, m.executed_shares, true);
+    on_real_execution(m.order_ref, m.executed_shares, true, 0);
     builder_.execute(m.order_ref, m.executed_shares);
     end_event();
 }
@@ -97,7 +97,7 @@ void Simulator::on(const itch::OrderExecutedWithPrice& m)
         return;
     }
     begin_event(m.h.timestamp);
-    on_real_execution(m.order_ref, m.executed_shares, m.printable == 'Y');
+    on_real_execution(m.order_ref, m.executed_shares, m.printable == 'Y', m.execution_price);
     builder_.execute(m.order_ref, m.executed_shares);
     end_event();
 }
@@ -326,7 +326,20 @@ void Simulator::sorted_live(Side side, std::vector<std::uint32_t>& out) const
     });
 }
 
-void Simulator::on_real_execution(std::uint64_t ref, std::uint32_t shares, bool printable)
+/// A real resting order was executed. `execution_price` is the price the
+/// trade happened at when the feed reports one (Order Executed With Price),
+/// or 0 when the order traded at its own displayed price.
+///
+/// The two can differ. Nasdaq displays some orders at one price while ranking
+/// them at a more aggressive one (for example an order that would lock
+/// another exchange's quote is shown one tick back). Such an order trades at
+/// its ranked price, ahead of everything displayed at the price it is shown
+/// at. Seen from the displayed price it looks as if an order at the back of
+/// the queue traded before the front, but the trade happened at a better
+/// price and says nothing about that queue. What counts for our fills is
+/// where the trade happened, not where the order was displayed.
+void Simulator::on_real_execution(std::uint64_t ref, std::uint32_t shares, bool printable,
+                                  std::uint32_t execution_price)
 {
     if (live_.empty()) {
         return;
@@ -340,26 +353,38 @@ void Simulator::on_real_execution(std::uint64_t ref, std::uint32_t shares, bool 
         return;
     }
     const Side side = node->side;
-    const Price price = node->price;
+    const Price displayed = node->price;
+    const Price traded = execution_price != 0 ? static_cast<Price>(execution_price) : displayed;
     const std::uint64_t seq = node->seq;
 
-    // An aggressor traded `executed` shares against a resting order on
-    // `side` at `price`. Whatever of ours had priority over that resting
-    // order would have been hit first.
     sorted_live(side, scratch_);
     Qty available = executed;
     for (const std::uint32_t idx : scratch_) {
         OwnOrder& o = orders_[idx];
-        if (o.price == price) {
-            if (seq < o.join_seq) {
-                // The real order was ahead of us: the queue in front shrinks.
-                o.queue_ahead = std::max<Qty>(0, o.queue_ahead - executed);
-                continue;
-            }
-        } else if (!better(side, o.price, price)) {
-            continue; // we are priced behind the trade
+
+        // Queue position is about the displayed queue: if the order that
+        // traded was ahead of us there, the queue in front of us shrinks,
+        // whatever price it traded at.
+        const bool was_ahead = o.price == displayed && seq < o.join_seq;
+        if (was_ahead) {
+            o.queue_ahead = std::max<Qty>(0, o.queue_ahead - executed);
         }
-        if (!printable || available == 0) {
+
+        // Would the aggressor have reached us before the order it hit?
+        bool reached_us;
+        if (better(side, o.price, traded)) {
+            reached_us = true; // it traded through our price
+        } else if (o.price != traded) {
+            reached_us = false; // it traded at a better price than ours: no information about our level
+        } else if (traded == displayed) {
+            reached_us = !was_ahead; // same queue: only if the order it hit was behind us
+        } else {
+            // The order it hit was only ranked at our price, not displayed
+            // there. Displayed orders go first, so we would have traded,
+            // provided nothing displayed was still ahead of us.
+            reached_us = o.queue_ahead == 0;
+        }
+        if (!reached_us || !printable || available == 0) {
             continue;
         }
         if (o.queue_ahead > 0) {
