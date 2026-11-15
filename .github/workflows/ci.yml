@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [release, debug, asan]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build catch2 libbenchmark-dev
+
+      - name: Build and test (${{ matrix.config }})
+        env:
+          HFTSIM_BUILD_ROOT: ${{ runner.temp }}/build
+        run: scripts/test.sh ${{ matrix.config }}
+
+  demo:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build catch2 libbenchmark-dev \
+            python3-numpy python3-pandas python3-matplotlib
+
+      - name: End-to-end run on synthetic data
+        env:
+          HFTSIM_BUILD_ROOT: ${{ runner.temp }}/build
+          HFTSIM_DATA_DIR: ${{ runner.temp }}/data
+          MPLBACKEND: Agg
+        run: scripts/demo.sh
