@@ -36,6 +36,7 @@ endif()
 add_library(hftsim STATIC
     src/itch/generator.cpp
     src/sim/simulator.cpp
+    src/sim/report.cpp
 )
 target_include_directories(hftsim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(hftsim PUBLIC hftsim_options)
