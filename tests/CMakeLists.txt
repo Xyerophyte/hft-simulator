@@ -18,6 +18,7 @@ add_executable(hftsim_tests
     test_generator.cpp
     test_simulator.cpp
     test_strategy.cpp
+    test_queue_maker.cpp
 )
 target_link_libraries(hftsim_tests PRIVATE hftsim Catch2::Catch2WithMain)
 

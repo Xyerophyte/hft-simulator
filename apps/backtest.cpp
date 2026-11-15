@@ -17,6 +17,7 @@
 #include "hftsim/sim/report.hpp"
 #include "hftsim/sim/simulator.hpp"
 #include "hftsim/strategy/market_maker.hpp"
+#include "hftsim/strategy/queue_maker.hpp"
 #include "hftsim/util/args.hpp"
 
 using namespace hftsim;
@@ -25,7 +26,7 @@ namespace {
 
 struct Run {
     long long latency_us = 0;
-    std::unique_ptr<MarketMaker> strategy;
+    std::unique_ptr<Strategy> strategy;
     std::unique_ptr<Simulator> sim;
 };
 
@@ -94,12 +95,21 @@ void usage()
         "strategy\n"
         "  --strategy NAME      skewed (default): microprice fair value, inventory skew\n"
         "                       baseline: always join the best bid and offer\n"
+        "                       queue: baseline prices, orders kept only in a good queue position\n"
         "  --quote-size N       shares per quote (default 100)\n"
         "  --max-position N     position limit in shares (default 500)\n"
         "  --fair mid|microprice\n"
         "  --half-spread X      quote distance from the reservation price, in ticks (default 0.5)\n"
         "  --skew X             reservation shift in ticks per quote-size of inventory (default 0.25)\n"
         "  --improve            allow quoting inside the spread\n"
+        "\n"
+        "strategy 'queue' (joins the best prices, keeps an order only while its queue position is good)\n"
+        "  --min-level N        smallest level, in shares, worth joining or staying in (default 300)\n"
+        "  --front N            an order with N shares ahead or fewer is about to trade (default 200)\n"
+        "  --min-behind N       shares that must be behind an order that is about to trade (default 500)\n"
+        "  --min-share X        join only if our side holds this share of the touch size (default 0)\n"
+        "  --keep-ticks N       keep an order the market moved away from by up to N ticks (default 2)\n"
+        "  --max-spread N       join only when the spread is at most N ticks (default 1)\n"
         "\n"
         "simulation\n"
         "  --latency-us A,B,..  order and cancel latency in microseconds (default 50)\n"
@@ -118,8 +128,8 @@ int main(int argc, char** argv)
     try {
         const Args args(argc, argv, {"help", "improve"});
         args.allow_only({"help", "symbol", "out", "strategy", "quote-size", "max-position", "fair", "half-spread",
-                         "skew", "improve", "latency-us", "maker-fee", "taker-fee", "start", "end", "tick",
-                         "data-note"});
+                         "skew", "improve", "min-level", "front", "min-behind", "min-share", "keep-ticks",
+                         "max-spread", "latency-us", "maker-fee", "taker-fee", "start", "end", "tick", "data-note"});
         if (args.has("help") || args.positional().size() != 1 || !args.has("symbol") || !args.has("out")) {
             usage();
             return args.has("help") ? 0 : 2;
@@ -133,9 +143,19 @@ int main(int argc, char** argv)
         if (preset == "baseline") {
             mm.use_microprice = false;
             mm.skew_ticks_per_lot = 0.0;
-        } else if (preset != "skewed") {
-            throw std::invalid_argument("--strategy must be 'skewed' or 'baseline'");
+        } else if (preset != "skewed" && preset != "queue") {
+            throw std::invalid_argument("--strategy must be 'skewed', 'baseline' or 'queue'");
         }
+
+        QueueMakerConfig qm;
+        qm.quote_size = args.get_int("quote-size", qm.quote_size);
+        qm.max_position = args.get_int("max-position", qm.max_position);
+        qm.min_level = args.get_int("min-level", qm.min_level);
+        qm.front = args.get_int("front", qm.front);
+        qm.min_behind = args.get_int("min-behind", qm.min_behind);
+        qm.min_share = args.get_double("min-share", qm.min_share);
+        qm.keep_ticks = static_cast<int>(args.get_int("keep-ticks", qm.keep_ticks));
+        qm.max_spread_ticks = static_cast<int>(args.get_int("max-spread", qm.max_spread_ticks));
         mm.quote_size = args.get_int("quote-size", mm.quote_size);
         mm.max_position = args.get_int("max-position", mm.max_position);
         mm.half_spread_ticks = args.get_double("half-spread", mm.half_spread_ticks);
@@ -169,7 +189,11 @@ int main(int argc, char** argv)
 
             Run run;
             run.latency_us = us;
-            run.strategy = std::make_unique<MarketMaker>(mm);
+            if (preset == "queue") {
+                run.strategy = std::make_unique<QueueMaker>(qm);
+            } else {
+                run.strategy = std::make_unique<MarketMaker>(mm);
+            }
             run.sim = std::make_unique<Simulator>(config, *run.strategy);
             runs.push_back(std::move(run));
         }
