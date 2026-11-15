@@ -8,7 +8,7 @@ Run on one full day of real Nasdaq data (30 December 2019, 268.7 million message
 
 - **Correct.** Every book is rebuilt with zero anomalies, all 118.6 million orders are accounted for by the end of the day, and the closing auction price it reconstructs for AAPL, $291.52, matches the published close.
 - **Fast.** 100 ns per message to parse and update the book with 1.8 million orders live; 9 ns to parse alone.
-- **Honest.** The strategy loses money. The decomposition shows why, and the losses grow with latency.
+- **Honest.** The strategy loses money. The decomposition shows why, and the losses grow with latency. A follow-up study on twelve stocks and five days, with two days held back for a single test, looked for a version that does not, and found none.
 
 ## What is in here
 
@@ -19,13 +19,13 @@ Run on one full day of real Nasdaq data (30 December 2019, 268.7 million message
 | Simulator | Event-driven replay with exact queue position, latency on orders and cancels, post-only and immediate-or-cancel orders, maker and taker fees. |
 | Strategy | An inventory-aware market maker (microprice fair value, inventory skew) and a naive baseline to compare it with. |
 | Analysis | P&L decomposition, markouts at 1, 10 and 60 seconds, queue statistics, latency sweeps; charts and a Markdown report. |
-| Tests | 107 test cases, including differential tests against reference implementations. Run in Release, in Debug and under sanitizers. |
+| Tests | 115 test cases, including differential tests against reference implementations. Run in Release, in Debug and under sanitizers. |
 
 [DESIGN.md](DESIGN.md) explains how each part works, why it is built that way, what the simulation gets wrong, and two things the real data taught that synthetic data could not.
 
 ## Results on real data
 
-One trading day, four stocks, quotes of 100 shares, a position limit of 500 shares, a maker rebate of $0.0020 and a taker fee of $0.0030 per share. One day is an anecdote, not evidence; see [Limitations](#limitations).
+One trading day, four stocks, quotes of 100 shares, a position limit of 500 shares, a maker rebate of $0.0020 and a taker fee of $0.0030 per share. One day is an anecdote, not evidence; the [strategy study](#can-it-be-made-to-pay) further down uses more.
 
 ### A naive market maker loses to adverse selection
 
@@ -77,6 +77,28 @@ Net P&L of the skewed strategy as the delay between deciding and the order reach
 ![MSFT: net P&L by latency](docs/img/msft_latency.png)
 
 A slower participant's cancels arrive after the fills they were meant to prevent, and its quotes rest at stale prices for longer.
+
+### Can it be made to pay?
+
+No, and the attempt is written up in [docs/strategy_research.md](docs/strategy_research.md). The rules were fixed before any new data was opened: twelve stocks whose spread is pinned at one cent, chosen from one day by a written rule; three days to develop on; two days held back and run once.
+
+On the development days every passive fill was traced back to the state of the book just before it. A fill is worth more the more shares are still resting behind the order, but the best case is break-even, not a profit:
+
+| Order's place when it traded | 200 or fewer behind | 201 to 500 | 501 to 1,000 | Over 1,000 |
+| --- | --- | --- | --- | --- |
+| At the front of its queue | −0.13 | −0.11 | −0.05 | −0.04 |
+| Further back | −0.22 | −0.18 | −0.09 | −0.08 |
+
+Cents per share ten seconds after the fill, rebate included; 102,316 fills over three days.
+
+A strategy built on that (`--strategy queue`: hold an order only while its queue position is good) was tuned on the three development days and then run once on the two it had never seen:
+
+| Strategy | Net P&L, two test days | Shares traded | Cents per share | Stock-days ahead |
+| --- | --- | --- | --- | --- |
+| Naive | −$10,172 | 6,459,356 | −0.16 | 3 of 24 |
+| Queue-aware, frozen | −$1,016 | 575,550 | −0.18 | 10 of 24 |
+
+It loses a tenth as much by trading a tenth as much. A share it trades is worth no more. Taking liquidity instead was worse, and moves in SPY and QQQ gave too little warning to help. The break-even rebate works out at about $0.0030 per share with no latency at all, against the $0.0020 assumed, which is roughly what Nasdaq paid its largest members that year. The simulator gives the answer a competitive market should.
 
 ### Performance
 
@@ -161,11 +183,14 @@ All tools print their options with `--help`.
 | --- | --- |
 | `itch_stats FILE [--books] [--top N]` | Message counts by type and parsing throughput; with `--books`, rebuilds every order book and reports anomalies; with `--top`, lists the most active stocks. |
 | `book_replay FILE --symbol SYM` | Rebuilds one stock's book: auction prices, top-of-book statistics, optional CSV of every best bid/offer change, optional depth snapshot at a given time. |
-| `backtest FILE --symbol SYM --out DIR` | Runs the strategy. Writes `summary.json`, `fills.csv` and `pnl.csv`. Several latencies can be swept in one pass over the file. |
+| `backtest FILE --symbol SYM --out DIR` | Runs a strategy (`--strategy skewed`, `baseline` or `queue`). Writes `summary.json`, `fills.csv` and `pnl.csv`. Several latencies can be swept in one pass over the file. |
+| `itch_split FILE --symbols A,B --out DIR` | Copies chosen stocks out of a day's file, one small ITCH file each, so repeated backtests take a fraction of a second. |
 | `itch_gen --out FILE` | Writes a synthetic ITCH file, reproducible from a seed. |
 | `bench_replay` | Throughput and per-message latency of the parser and book, on data held in memory, with and without prefetching, run in alternating pairs. |
 | `bench_micro` | Micro-benchmarks of the hash index and the price ladder against their standard-library alternatives. |
 | `python/report.py DIR...` | Charts and a Markdown report from one or more runs. |
+| `python/research.py` | Batch runs over a fixed set of stocks and days: P&L tables, parameter sweeps, and studies of what the book looked like before each fill. |
+| `scripts/pick_universe.sh FILE` | Chooses the stocks for the strategy research from one day, by a written rule. |
 | `scripts/sweep_prefetch.sh FILE` | Compares prefetch distances with interleaved runs, so a drifting machine cannot bias the result. |
 
 `FILE` may be `-` to read from standard input.
@@ -189,11 +214,11 @@ Full detail, and the list of simplifications with the direction each one biases 
 
 ## Limitations
 
-- **One day, four stocks.** A single-day result is an anecdote. It shows the machinery working and the kind of answer it gives, not what the strategy earns.
+- **Few days.** The first set of results is one day and four stocks, which is an anecdote. The strategy study uses five days and twelve stocks, which is better and still small.
 - **No market impact.** The replayed market does not react to the simulated orders.
 - **One venue.** Only Nasdaq's book is modelled; US equities trade on many exchanges.
 - **Flat fees**, no hidden liquidity, instant order acknowledgements.
-- **Untuned strategy.** Its parameters are defaults, not fitted to anything, which also means the results are not overfitted.
+- **Simple signals.** The strategies use the top of the book and their own queue position. Depth beyond the best prices and recent order flow are not used.
 
 ## Layout
 
@@ -205,7 +230,7 @@ tests/            unit, differential and end-to-end tests (Catch2)
 bench/            benchmarks
 python/           report.py: charts and Markdown report
 scripts/          build, test, demo, data download, real-data run
-docs/img/         charts shown in this file
+docs/             strategy_research.md, and img/ with the charts shown in this file
 ```
 
 ## Licence

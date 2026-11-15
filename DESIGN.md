@@ -159,6 +159,8 @@ These add up exactly to the mark-to-mid value of the book (`cash + position × m
 
 **Markouts.** For each fill the simulator records the mid at the fill and again 1, 10 and 60 seconds later. `side × (mid later − fill price)` per share is what the fill turned out to be worth. If that falls as the horizon lengthens, fills are being adversely selected: we tend to buy just before the price drops.
 
+**The book before each fill.** A markout says a fill was bad; it does not say whether anything could have been done about it. So each passive fill also records the best bid and offer with their sizes, and how many shares were ahead of and behind the order at its price, as they stood just before the first message carrying the fill's timestamp. That moment is chosen with care. One aggressive order appears in the feed as several messages with a single timestamp, so the book in the middle of the burst (which is what a fill handler naturally sees) is a state nobody could have acted on. The state before the burst is the last one a strategy could have reacted to. These columns are what `python/research.py fills` groups by.
+
 ### Session handling
 
 The strategy is called only between the configured start and end of trading (09:35 to 15:55 by default, avoiding the opening and closing auctions). At the end, resting orders are pulled and the position is closed with a marketable order against the displayed book. A trading halt pulls our orders and pauses the strategy.
@@ -184,6 +186,16 @@ The **baseline** preset turns the microprice and the skew off: it always joins t
 
 On the one real day tested, both lose money (the README has the figures). The baseline is filled constantly and adversely; on the one-cent-spread stocks the skewed version trades 4 to 15 percent of the baseline's volume and loses correspondingly less. Neither has an edge. That is the expected result for an untuned textbook strategy with no speed advantage, and the system reporting it plainly is the point.
 
+### A strategy that uses its place in the queue
+
+[`QueueMaker`](include/hftsim/strategy/queue_maker.hpp) came out of measuring what the baseline's fills had in common. It quotes the same prices but decides on every book update whether each order is still worth having:
+
+- it joins only a level that already holds a minimum number of shares, at a one-tick spread;
+- it keeps an order the market has moved away from, because the place in the queue is worth more than the cancel;
+- it leaves when the order is alone inside the spread, when its level has shrunk, or when it is about to trade without a cushion of shares behind it.
+
+It uses nothing a real participant could not see: the public book and the position of its own order, which the simulator knows exactly. [docs/strategy_research.md](docs/strategy_research.md) describes how it was derived and tested. It trades far less than the baseline and loses far less in total, but a share it trades is worth no more: on two days held back for a single test it lost $1,016 on twelve stocks where the baseline lost $10,172, at 0.18 against 0.16 cents per share.
+
 ## 6. What the simulation gets wrong
 
 Every backtest is a model. These are the known gaps and the direction each one pushes the results.
@@ -198,11 +210,11 @@ Every backtest is a model. These are the known gaps and the direction each one p
 | **Cancel then new, not a single replace message.** Moving a quote costs two latencies. | Pessimistic at high latency. |
 | **After a crossing add fills us partially, the real order still rests** in the replayed book, locking against our remainder. | An artefact of replay; the strategy's next update cancels the remainder. |
 | **Flat fees.** No volume tiers, no regulatory fees. | Small. |
-| **One trading day, one stock at a time.** | Any single-day result is an anecdote. |
+| **One stock at a time, and few days.** The first results are one day; the strategy study uses five days and twelve stocks. | Still a small sample. No single-day figure should be read as what a strategy earns. |
 
 ## 7. Testing
 
-The tests are layered so that each layer can trust the one below. There are 107 test cases.
+The tests are layered so that each layer can trust the one below. There are 115 test cases.
 
 | Layer | What the tests establish |
 | --- | --- |
@@ -213,7 +225,8 @@ The tests are layered so that each layer can trust the one below. There are 107 
 | Hash map | Differential test against `std::unordered_map` after every one of ~900,000 random operations, including a 16-slot table where probe runs wrap around the end of the array. |
 | Order book | Hand-built scenarios for queue order, level removal and replace; a differential test against a deliberately naive reference book over 180,000 random operations that include invalid ones. |
 | Generator | Its output parses cleanly, never crosses a book, never refers to a dead order, and rebuilds to the same book the generator holds. |
-| Simulator | 29 scenarios small enough to work out on paper: queue position, trade-through, crossing adds, executions at a hidden price, latency and tie-breaking, late cancels, post-only rejection, IOC, fees, P&L decomposition, markouts, halts. |
+| Simulator | 30 scenarios small enough to work out on paper: queue position, trade-through, crossing adds, executions at a hidden price, the book recorded before a burst, latency and tie-breaking, late cancels, post-only rejection, IOC, fees, P&L decomposition, markouts, halts. |
+| Queue-aware strategy | Its join and keep-or-leave decisions on hand-built books; then a synthetic session at zero latency in which every fill is checked against the rules: never alone inside the spread, never in a level below the minimum, never traded from the front without its cushion. |
 | End to end | A full synthetic session: position limit never exceeded at any fill, accounting identity exact at every snapshot, every order in a final state, no fill a FIFO queue could not have produced, runs bit-for-bit reproducible. |
 
 Everything runs in Release, in Debug (assertions on) and under AddressSanitizer and UndefinedBehaviorSanitizer, with warnings as errors (`-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion` and more).
@@ -316,8 +329,8 @@ It also invalidated a conclusion. The two ideas in "What did not help" were firs
 
 ## 10. What comes next
 
-- **Several days and many stocks**, so results are a distribution and not an anecdote. This matters more than any other item.
+- **More days.** The strategy study used five days and twelve stocks. Two more published days are held in reserve as a second out-of-sample test for whatever is tried next.
 - **A replace message** in the simulator, so moving a quote costs one latency instead of two.
 - **Feed-handler realism**: separate latencies for market data and order entry, and delayed acknowledgements.
-- **A signal with an actual edge.** The strategy reacts to the current book only; order-flow imbalance over a short window is the obvious next input.
+- **A signal with an actual edge.** The top of the book and the order's own queue position are not enough: no state of the queue makes a passive fill worth having at these fees ([docs/strategy_research.md](docs/strategy_research.md)). Depth beyond the best prices and order flow over a short window are the next inputs to test.
 - **A price-indexed ladder** for the handful of most active stocks, where the level search still shows up in a profile.
