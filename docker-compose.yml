@@ -1,0 +1,24 @@
+# One service: a Linux toolchain container.
+#
+#   docker compose run --rm dev scripts/build.sh          # configure + build (Release)
+#   docker compose run --rm dev scripts/test.sh           # unit tests
+#   docker compose run --rm dev bash                      # interactive shell
+#
+# Volumes
+#   /work   the source tree (this folder), bind-mounted
+#   /build  build trees, in a named volume: fast, and kept out of the source folder
+#   /data   market data, in a named volume: multi-GB ITCH files stay off the
+#           host's synced folders and off the slow bind mount
+services:
+  dev:
+    build: .
+    image: hftsim-dev
+    working_dir: /work
+    volumes:
+      - .:/work
+      - build:/build
+      - data:/data
+
+volumes:
+  build:
+  data:

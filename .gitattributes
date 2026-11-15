@@ -1,0 +1,5 @@
+# Keep LF line endings everywhere: the shell scripts run inside a Linux
+# container and break with CRLF.
+* text=auto eol=lf
+*.png binary
+*.gz binary
