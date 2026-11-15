@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "hftsim/types.hpp"
+#include "hftsim/util/huge_page_allocator.hpp"
 
 namespace hftsim {
 
@@ -73,7 +74,7 @@ public:
     [[nodiscard]] std::size_t high_water() const noexcept { return nodes_.size(); }
 
 private:
-    std::vector<OrderNode> nodes_;
+    std::vector<OrderNode, HugePageAllocator<OrderNode>> nodes_; ///< Backed by 2 MB pages once it is large.
     std::uint32_t free_head_ = kNullIndex;
     std::size_t live_ = 0;
 };

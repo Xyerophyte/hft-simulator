@@ -23,6 +23,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "hftsim/util/huge_page_allocator.hpp"
+
 namespace hftsim {
 
 class FlatMap64 {
@@ -143,6 +145,7 @@ private:
         Key key = 0;
         Value value = npos;
     };
+    using SlotVector = std::vector<Slot, HugePageAllocator<Slot>>; ///< Backed by 2 MB pages once it is large.
 
     static std::size_t capacity_for(std::size_t elements) noexcept
     {
@@ -160,7 +163,7 @@ private:
 
     void rebuild(std::size_t new_capacity)
     {
-        std::vector<Slot> old;
+        SlotVector old;
         old.swap(slots_);
         slots_.assign(new_capacity, Slot{});
         mask_ = new_capacity - 1;
@@ -176,7 +179,7 @@ private:
         }
     }
 
-    std::vector<Slot> slots_;
+    SlotVector slots_;
     std::size_t mask_ = 0;
     unsigned shift_ = 64;
     std::size_t size_ = 0;
