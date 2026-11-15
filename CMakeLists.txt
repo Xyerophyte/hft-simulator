@@ -44,7 +44,7 @@ target_include_directories(hftsim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(hftsim PUBLIC hftsim_options)
 
 # --- command-line tools -----------------------------------------------------
-foreach(app itch_gen itch_stats book_replay backtest)
+foreach(app itch_gen itch_stats itch_split book_replay backtest)
     add_executable(${app} apps/${app}.cpp)
     target_link_libraries(${app} PRIVATE hftsim)
 endforeach()
