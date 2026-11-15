@@ -2,14 +2,17 @@
 // throughput. With --books it also rebuilds every security's order book,
 // which is the end-to-end "parse + book update" benchmark on real data.
 //
-//   itch_stats FILE [--books]
+//   itch_stats FILE [--books] [--top N]
 //   gzip -dc FILE.gz | itch_stats - --books
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <exception>
 #include <string>
+#include <type_traits>
+#include <vector>
 
 #include "hftsim/book/book_builder.hpp"
 #include "hftsim/book/itch_book_handler.hpp"
@@ -59,6 +62,10 @@ struct StatsHandler {
     void on(const M& m)
     {
         ++counts[static_cast<unsigned char>(M::kType)];
+        ++per_locate[m.h.locate];
+        if constexpr (std::is_same_v<M, itch::StockDirectory>) {
+            symbols[m.h.locate] = m.stock;
+        }
         if (first_ts == 0) {
             first_ts = m.h.timestamp;
         }
@@ -71,16 +78,19 @@ struct StatsHandler {
     ItchBookHandler handler;
     bool with_books;
     std::array<std::uint64_t, 256> counts{};
+    std::vector<std::uint64_t> per_locate = std::vector<std::uint64_t>(65'536, 0); ///< Messages per security.
+    std::vector<itch::Symbol> symbols = std::vector<itch::Symbol>(65'536);
     Timestamp first_ts = 0;
     Timestamp last_ts = 0;
 };
 
 void usage()
 {
-    std::puts("usage: itch_stats FILE [--books]\n"
+    std::puts("usage: itch_stats FILE [--books] [--top N]\n"
               "\n"
               "  FILE      ITCH 5.0 binary file, or - for stdin\n"
-              "  --books   also rebuild every order book (measures parse + book update)");
+              "  --books   also rebuild every order book (measures parse + book update)\n"
+              "  --top N   list the N securities with the most messages");
 }
 
 } // namespace
@@ -89,7 +99,7 @@ int main(int argc, char** argv)
 {
     try {
         const Args args(argc, argv, {"help", "books"});
-        args.allow_only({"help", "books"});
+        args.allow_only({"help", "books", "top"});
         if (args.has("help") || args.positional().size() != 1) {
             usage();
             return args.has("help") ? 0 : 2;
@@ -147,6 +157,34 @@ int main(int argc, char** argv)
                         static_cast<unsigned long long>(s.duplicate_refs),
                         static_cast<unsigned long long>(s.zero_qty_adds),
                         static_cast<unsigned long long>(s.overfills));
+        }
+
+        const auto top = static_cast<std::size_t>(args.get_int("top", 0));
+        if (top > 0) {
+            std::vector<std::uint32_t> order(handler.per_locate.size());
+            for (std::uint32_t i = 0; i < order.size(); ++i) {
+                order[i] = i;
+            }
+            std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
+                return handler.per_locate[a] != handler.per_locate[b] ? handler.per_locate[a] > handler.per_locate[b]
+                                                                      : a < b;
+            });
+            std::printf("\nmost active securities\n%-10s %8s %14s %8s\n", "symbol", "locate", "messages", "share");
+            std::size_t shown = 0;
+            for (const std::uint32_t locate : order) {
+                if (shown == top || handler.per_locate[locate] == 0) {
+                    break;
+                }
+                if (locate == 0) {
+                    continue; // system-wide messages carry locate 0
+                }
+                const std::string name(handler.symbols[locate].view());
+                std::printf("%-10s %8u %14llu %7.2f%%\n", name.c_str(), locate,
+                            static_cast<unsigned long long>(handler.per_locate[locate]),
+                            100.0 * static_cast<double>(handler.per_locate[locate]) /
+                                static_cast<double>(result.parse.messages));
+                ++shown;
+            }
         }
         return 0;
     } catch (const std::exception& e) {
