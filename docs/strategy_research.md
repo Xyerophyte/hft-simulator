@@ -120,3 +120,48 @@ The development days give no reason to expect the test to pass. It is run anyway
 - Alongside: `--strategy baseline`.
 - Everything else as stated in the rules: 100-share quotes, 500-share limit, 09:35 to 15:55, latencies of 50 µs, 500 µs and 5 ms, rebate $0.0020, take fee $0.0030.
 - Prediction, recorded in advance: both lose money on both days, at roughly −0.14 cents per share.
+
+## The test
+
+Run once, on 15 November 2026, with the frozen settings: `run NAME --days 07302019 01302019 --final -- ...`. Nothing was changed afterwards.
+
+At 50 microseconds, the headline:
+
+| Strategy | Day | Net P&L | Shares traded | Cents per share | Stocks ahead |
+| --- | --- | --- | --- | --- | --- |
+| QueueMaker | 30 Jul 2019 | −$776 | 209,868 | −0.37 | 3 of 12 |
+| QueueMaker | 30 Jan 2019 | −$240 | 365,682 | −0.07 | 7 of 12 |
+| QueueMaker | Both | −$1,016 | 575,550 | −0.18 | 10 of 24 |
+| Naive | 30 Jul 2019 | −$4,692 | 2,336,066 | −0.20 | 2 of 12 |
+| Naive | 30 Jan 2019 | −$5,481 | 4,123,290 | −0.13 | 1 of 12 |
+| Naive | Both | −$10,172 | 6,459,356 | −0.16 | 3 of 24 |
+
+At the other latencies, both days together:
+
+| Latency | QueueMaker | Naive |
+| --- | --- | --- |
+| 50 µs | −$1,016 (−0.18 c/share, 10 of 24 ahead) | −$10,172 (−0.16, 3 of 24) |
+| 500 µs | −$1,012 (−0.14, 11 of 24) | −$12,094 (−0.18, 0 of 24) |
+| 5 ms | −$725 (−0.08, 11 of 24) | −$12,323 (−0.17, 0 of 24) |
+
+**The test fails.** Success was a positive total on each test day at 50 microseconds; QueueMaker lost on both. The prediction made beforehand held: a loss on both days for both strategies, at −0.18 and −0.16 cents per share against the −0.14 seen in development.
+
+Reading the numbers:
+
+- QueueMaker loses about a tenth as much money as the naive strategy because it trades about a tenth as much. Per share it is no better. That is the same picture as on the development days, so the tuning did not overfit; there was simply nothing to fit.
+- Its per-share figures are noisy because its volume is small. One position in SBUX on 30 July cost $345 on 3,600 shares traded. The $119 profit on 30 January at 5 milliseconds is the same kind of noise in the other direction and should not be read as anything.
+- No run on any day produced a fill that a first-in-first-out queue could not have produced.
+
+## Conclusion
+
+Can the market maker be made to pay? In this simulator, at these fees, on these stocks: no.
+
+The reason is not a missing parameter. A passive fill at the best price is worth less than zero in every state of the queue that can be seen before it happens, because most fills happen as the level is being used up and the price follows. Taking instead of making is worse. The gap to breaking even is about a tenth of a cent per share with no latency at all, which is the difference between the rebate assumed here and the one the exchange paid its largest members.
+
+What would change the answer, in order of how much each is worth:
+
+1. **A higher rebate tier and near-zero latency together.** That gets to zero, not to a profit, and it describes a firm, not a strategy.
+2. **Information this feed does not carry.** Quotes on the other exchanges and in index futures move first. The one cross-market signal that could be tested here (SPY and QQQ on Nasdaq's own book) was real but too rare.
+3. **A better forecast from the same book.** Only the top level and the order's own queue position were used. Depth beyond the touch and the order flow of the last few seconds were not, and are the obvious next inputs. The break-even gap is small enough that a modest forecast would matter, and large enough that none has been shown.
+
+What was not done: no model combining several signals, no stocks with wider spreads where quoting inside the spread is possible, and the two reserve days (27 March 2019, 30 January 2020) have not been downloaded, so a further out-of-sample test remains available for whatever is tried next.
