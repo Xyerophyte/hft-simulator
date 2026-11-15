@@ -68,6 +68,26 @@ struct ReplayHandler : itch::NullHandler {
         }
     }
 
+    /// Auction prints: the official opening and closing prices.
+    void on(const itch::CrossTrade& m)
+    {
+        if (!found || m.h.locate != locate) {
+            return;
+        }
+        if (m.cross_type == 'O') {
+            open_cross = m;
+            has_open_cross = true;
+        } else if (m.cross_type == 'C') {
+            close_cross = m;
+            has_close_cross = true;
+        }
+    }
+
+    itch::CrossTrade open_cross;
+    itch::CrossTrade close_cross;
+    bool has_open_cross = false;
+    bool has_close_cross = false;
+
     template <class M, class Apply>
     void handle(const M& m, Apply&& apply)
     {
@@ -248,6 +268,16 @@ int main(int argc, char** argv)
         std::printf("anomalies           %llu unknown refs, %llu duplicates, %llu overfills\n",
                     static_cast<unsigned long long>(s.unknown_refs), static_cast<unsigned long long>(s.duplicate_refs),
                     static_cast<unsigned long long>(s.overfills));
+        if (handler.has_open_cross) {
+            std::printf("opening cross       %.4f, %llu shares at %s\n", to_dollars(handler.open_cross.cross_price),
+                        static_cast<unsigned long long>(handler.open_cross.shares),
+                        format_time(handler.open_cross.h.timestamp).c_str());
+        }
+        if (handler.has_close_cross) {
+            std::printf("closing cross       %.4f, %llu shares at %s\n", to_dollars(handler.close_cross.cross_price),
+                        static_cast<unsigned long long>(handler.close_cross.shares),
+                        format_time(handler.close_cross.h.timestamp).c_str());
+        }
         std::printf("top-of-book changes %llu\n", static_cast<unsigned long long>(handler.bbo_updates));
         if (handler.quoted_time > 0.0) {
             std::printf("time-weighted spread %.4f dollars over 09:30-16:00 (%.1f%% of quoted time at one cent)\n",
