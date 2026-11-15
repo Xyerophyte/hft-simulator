@@ -12,6 +12,7 @@ endif()
 add_executable(hftsim_tests
     test_endian.cpp
     test_itch_wire.cpp
+    test_itch_parser.cpp
     test_flat_map.cpp
     test_order_book.cpp
     test_generator.cpp
